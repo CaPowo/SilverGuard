@@ -19,7 +19,8 @@ SilverGuard/
 │   ├── 05-数据库设计与服务器部署方案.md
 │   ├── 06-UI交互设计规范与靶机测试方案.md
 │   ├── 07-开发里程碑与期末交付清单.md
-│   └── 08-后端核心业务流程与状态机设计.md
+│   ├── 08-后端核心业务流程与状态机设计.md
+│   └── 09-Web前端架构与页面交互规格书.md
 ├── server-backend/               # [分支 feat/server-backend] FastAPI + PostgreSQL 18 (16表) + TTL缓存层 + 多平台LLM转移池 + 5算法ML引擎
 ├── server-frontend/              # [分支 feat/server-frontend] Vue 3 + Vite + ECharts（普通用户端 + 全局管理员情报大屏）
 ├── android-app/                  # [分支 feat/android-app] 《银龄守护盾》Android 主应用（长辈端 / 子女多设备登录端）
