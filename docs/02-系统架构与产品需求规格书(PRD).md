@@ -1,7 +1,7 @@
 # 02 · 系统架构与产品需求规格书（PRD）
 
 > **产品名称**：银龄守护盾（SilverGuard）  
-> **版本**：v3.0（社区可扩展架构：PostgreSQL 18 · 15 表 + 可插拔 TTL 缓存层 + 28 维专属特征库与 5 算法 ML 飞轮 + 多用户 RBAC + 全局情报总览）
+> **版本**：v3.1（社区可扩展架构：PostgreSQL 18 · 16 表 + 可插拔 TTL 缓存层 + 多平台 LLM 熔断转移池 + 后台动态策略 + 28 维专属特征库与 5 算法 ML 飞轮 + 多用户 RBAC）
 
 ---
 
@@ -50,7 +50,7 @@ flowchart TB
         end
 
         TTL[("可插拔 TTL 缓存层\n(生产 Redis 7 / Windows MemoryTTLStore)\n• 绑定码 TTL 600s (用完即焚)\n• 在线心跳 TTL 45s\n• L1 LLM 热缓存 / 6s 事件防抖")]
-        PG[("PostgreSQL 18\n15 张核心表 + JSONB 索引\n域A: communities / users / user_sessions / admin_audit_logs\n域B: elder_devices / device_bindings / device_binding_logs\n域C: app_audits / security_events / remote_commands\n域D: threat_intelligence / app_feature_samples / ml_model_versions / llm_cache / system_configs")]
+        PG[("PostgreSQL 18\n16 张核心表 + JSONB 索引\n域A: communities / users / user_sessions / admin_audit_logs\n域B: elder_devices / device_bindings / device_binding_logs\n域C: app_audits / security_events / remote_commands\n域D: threat_intelligence / app_feature_samples / ml_model_versions / llm_providers / llm_cache / system_configs")]
 
         Nginx --> WebFE
         Nginx --> Auth
@@ -103,7 +103,7 @@ flowchart TB
 | :--- | :--- | :--- | :--- |
 | B-00 | 多用户认证与 RBAC | 实现 JWT 登录注册（`USER`/`ADMIN`）、内置种子管理员账号初始化、设备 `device_token` 认证、设备归属行级鉴权依赖。 | P0 |
 | B-01 | TTL 绑定码与在线态 | 生成 6 位绑定码写入 TTL 缓存层（生产 Redis 7 / 本地 MemoryTTLStore，`TTL=600s`），支持倒计时查询、一次性原子绑定落库 `device_bindings` 并写审计表 `device_binding_logs`；心跳写入 `TTL=45s` 减轻 PG 压力。 | P0 |
-| B-02 | 两阶段混合检测与 ML 飞轮 | 28 维特征提取 + 5 算法可插拔阶段一模型（`rule_tree / LR / RF / GBDT / MLP`）+ 三区间双阈值（`T_low=35 / T_high=85`）+ L1/L2 双级缓存 + 真实 LLM / 语义兜底 + 专属样本库 `app_feature_samples` 自动回流与一键重训热切换。 | P0 |
+| B-02 | 两阶段混合检测、多 LLM 转移与 ML 飞轮 | 28 维特征提取 + 5 算法可插拔阶段一模型 + 后台动态可配双阈值（默认 `T_low=35 / T_high=85`）+ L1/L2 双级缓存 + `llm_providers` 多平台优先级熔断转移池（单平台额度耗尽自动无缝切备用通道，全失败降级语义兜底）+ 专属样本库自动回流与热切换。 | P0 |
 | B-03 | 动态事件防抖与推送 | TTL Store `6s` 防抖限流 → 丰富 AI 研判写入 PG `security_events` → WebSocket 精准推送给**绑定了该设备的在线子女**及**在线全局管理员**。 | P0 |
 | B-04 | 全局威胁情报聚合 | 每次高危应用扫描或动态事件触发时，实时增量聚合更新 PG `threat_intelligence` 表，支撑管理员社区反诈态势大屏与流氓软件定性。 | P0 |
 | B-05 | 远程指令可靠投递 | 校验发送者对目标设备的控制权 → 落库 `remote_commands` → WebSocket 推送长辈端 + pending 拉取 + ACK 回执并回推发送者。 | P0 |
