@@ -58,14 +58,15 @@ SilverGuard/
 ## 三、 各子系统工程规范
 
 ### 3.1 服务器后端（`server-backend/`）
-- **核心技术栈**：Python 3.11+（本机 3.13.9）+ FastAPI + Uvicorn + **PostgreSQL 16**（`SQLAlchemy 2.0 Async` + `asyncpg` + `Alembic`）+ **Redis 7**（`redis.asyncio`）+ `PyJWT` + `passlib[bcrypt]` + `httpx`。
+- **核心技术栈**：Python 3.11+（本机 3.13.9，使用 **`uv`** + `pyproject.toml` + `uv.lock` 管理环境）+ FastAPI + Uvicorn + **PostgreSQL 18**（`SQLAlchemy 2.0 Async` + `asyncpg` + `Alembic`）+ 可插拔 TTL 缓存层（生产 **Redis 7** / 纯 Windows 零依赖内存 TTL 兜底）+ **`scikit-learn` + `joblib`**（专属恶意特征库与多算法可插拔 ML 框架）+ `PyJWT` + `bcrypt` + `httpx`。
 - **分层目录规范**：
-  - `app/core/`: 配置（`config.py`）、JWT/bcrypt/DeviceToken 鉴权依赖（`security.py`）、PostgreSQL 连接池（`db.py`）、Redis 客户端与 Keyspace 工具（`redis_client.py`）
-  - `app/models/`: SQLAlchemy ORM 模型（严格一一对应 `docs/05` 的 8 张表）
-  - `app/schemas/`: Pydantic v2 请求/响应模型（严格对应 `docs/04` 契约）
-  - `app/services/`: 决策特征树（`feature_tree.py`）、LLM 二次确认与双级缓存（`llm_verifier.py`）、威胁情报聚合（`intelligence.py`）、WebSocket 房间广播（`ws_manager.py`）
-  - `app/api/`: 按角色隔离路由（`auth.py`、`devices.py`、`bindings.py`、`admin.py`、`ws.py`）
-  - `alembic/`: 数据库版本化迁移脚本
+  - `app/core/`: 配置（`config.py`）、JWT/Refresh/bcrypt/DeviceToken 鉴权依赖（`security.py`）、PostgreSQL 连接池（`db.py`）、TTL 缓存抽象与 Redis/Memory 双实现（`ttl_store.py`）、统一异常处理与请求链路日志（`exceptions.py`）
+  - `app/models/`: SQLAlchemy 2.0 ORM 模型（严格对应 `docs/05` 的 15 张表）
+  - `app/schemas/`: Pydantic v2 请求/响应契约模型
+  - `app/ml/`: 28 维特征工程（`features.py`）、5 种可插拔评分器策略（`scorers.py`）、样本库训练/交叉验证/热切换注册中心（`trainer.py`）、内置适老种子语料（`seed_corpus.py`）
+  - `app/services/`: 双阈值混合检测与 LLM 二次确认（`detection_pipeline.py`）、威胁情报聚合（`intelligence.py`）、权限路由 WebSocket（`ws_manager.py`）、启动种子初始化（`bootstrap.py`）
+  - `app/api/`: 分角色路由（`health.py`、`auth.py`、`devices.py`、`bindings.py`、`admin.py`、`ml.py`、`ws.py`）
+  - `alembic/`: PostgreSQL 15 表版本化迁移脚本
 - **安全与权限红线**：
   1. 密码必须采用 `bcrypt` 加盐哈希入库；设备凭证 `device_token` 入库必须存 SHA-256 哈希；
   2. 所有普通用户接口必须通过 `require_device_access(current_user, device_id)` 校验 `device_bindings` 有效绑定记录，否则强制返回 `403 Forbidden`；

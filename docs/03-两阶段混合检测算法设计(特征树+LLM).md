@@ -1,101 +1,89 @@
-# 03 · 两阶段混合检测算法设计（决策特征树 + 阈值触发 LLM）
+# 03 · 混合智能检测架构（专属恶意特征库 + 可插拔多算法 ML + 主动学习 LLM 飞轮）
 
-> **核心目标**：在保障面向老年人换皮马甲流氓软件高检出率的同时，通过「**决策特征树初筛（0 Token） + 阈值闸门 + Redis/PostgreSQL 双级缓存 + LLM 二次确认**」将大模型推理成本压低 **85%~95%**，并联动社区级威胁情报库实现群体联防。
+> **核心设计理念**：不将阶段一检测死绑在单一规则或单一决策树上，而是构建**「统一特征工程 + 可插拔多算法机器学习框架 + 主动学习三区间漏斗 + 专属恶意样本特征库数据飞轮」**。
+> - 冷启动期：零样本即可用（可解释规则特征树基线 + 内置精选种子特征语料）；
+> - 运营期：社区设备扫描与管理员定性持续反哺专属样本库 `app_feature_samples`，一键重训对比 **逻辑回归（LR）/ 随机森林（RF）/ 梯度提升树（GBDT）/ 多层感知机（MLP）** 等多种主流算法并热切换激活，实现**模型越用越准、灰色不确定区越来越窄、LLM Token 成本随时间持续收敛**！
 
 ---
 
-## 一、 总体两阶段漏斗与双级缓存流程
+## 一、 端云闭环数据飞轮总览
 
 ```mermaid
 flowchart TD
-    Start["输入: 设备上报应用静态画像\n(名称/包名/渠道/权限/自启组件/行为特征)"] --> Community{"社区情报库快查\nthreat_intelligence\n已被管理员定性为 CONFIRMED_ROGUE?"}
-    Community -->|"已确认社区流氓包"| CommunityHit["直接标为极危 (0 Token)\n同步附加社区情报预警说明"]
-    Community -->|"未定性 / 新变种"| Root{"阶段一 · 决策特征树根节点\n命中官方/系统核心白名单?"}
-    Root -->|"命中白名单"| FastSafe["直接放行: tree_score = 0~8\nllm_triggered = false (0 Token)"]
-    Root -->|"第三方应用"| SubA["分支 A: 来源与诱饵命名子树\n侧载(+14) / 适老诱饵词(+22)"]
-    SubA --> SubB["分支 B: 隐私窃取权限子树\n短信(+18~24) / 通话通讯录(+10~16) / 剪贴板(+14)"]
-    SubB --> SubC["分支 C: 劫持与保活能力子树\n无障碍(+24) / 未知安装(+18) / 悬浮窗(+16) / 自启(+10)"]
-    SubC --> SubD["分支 D: 跨维组合语义矛盾叶节点\n福利/工具类+通信隐私(+16) | 福利诱饵+弹窗安装(+12)"]
-    SubD --> Calc["计算 tree_score (0~98) 并生成完整 tree_paths"]
-    Calc --> Gate{"阈值闸门判定\ntree_score >= TREE_LLM_THRESHOLD (默认45)?"}
-    Gate -->|"否 (约 85%~95% 常规应用)"| FastPass["阶段一本地直出放行\nllm_triggered = false\n节省 100% LLM 成本"]
-    Gate -->|"是 (高可疑应用)"| L1Cache{"查 Redis L1 热缓存\nsg:llm_cache:{sha256}"}
-    L1Cache -->|"命中"| HitReturn["毫秒级返回缓存 (0 Token)"]
-    L1Cache -->|"未命中"| L2Cache{"查 PostgreSQL L2 持久缓存\nllm_cache 表"}
-    L2Cache -->|"命中"| WarmL1["回写 Redis L1 并返回 (0 Token)"]
-    L2Cache -->|"未命中"| LLM["阶段二: 调用云端 LLM 语义二次确认\n(未配 Key 或超时自动降级语义兜底)"]
-    LLM --> SaveAll["写入 PG L2 + Redis L1\n若为 HIGH/CRITICAL 则异步更新社区威胁情报表"]
+    Start["输入: 设备上报应用画像\n(名称/包名/安装来源/权限/自启组件/敏感行为)"] --> Community{"1. 社区联防快查\nthreat_intelligence\n已定性为 CONFIRMED_ROGUE?"}
+    Community -->|"命中社区确认流氓包"| CommunityHit["0-Token 直接判极危 (98分)\n下发社区联防警示"]
+    Community -->|"未定性 / 新变种"| FE["2. 统一特征提取器 FeatureExtractor\n输出固定 28 维数值特征向量 x"]
+    FE --> MLScorer["3. 阶段一 · 可插拔 ML 分类器\n(当前激活模型: rule_tree / LR / RF / GBDT / MLP)\n输出恶意概率 score ∈ [0, 100] + 特征贡献解释"]
+    MLScorer --> Zone{"4. 三区间双阈值路由闸门\nT_low=35 / T_high=85"}
+
+    Zone -->|"安全区: score < 35"| FastSafe["直接放行 (0 Token)\n约 80%~92% 常规应用"]
+    Zone -->|"灰色不确定区: 35 ≤ score < 85\n(或高危首次未缓存样本)"| Cache{"5. 双级缓存查询\nL1 TTLStore -> L2 PG llm_cache"}
+    Zone -->|"极高危区: score ≥ 85\n且命中同类缓存"| FastBlock["高置信拦截 (0 Token)"]
+
+    Cache -->|"命中缓存"| CacheRet["返回缓存结论 (0 Token)"]
+    Cache -->|"未命中"| LLM["6. 阶段二 · LLM 语义二次确认\n分析宣称用途与敏感权限语义背离\n(无 Key/超时自动降级语义兜底)"]
+    LLM --> Feedback["7. 主动学习样本回流\n写入专属特征库 app_feature_samples\n(label + feature_vector + confidence)"]
+    AdminVerdict["管理员社区定性 / 子女拉黑反馈\n(最高置信权重)"] --> Feedback
+    Feedback --> Retrain["8. 离线/一键增量重训流水线\n横向评估 LR / RF / GBDT / MLP\n记录 F1 / AUC 到 ml_model_versions"]
+    Retrain -.->|"择优热切换激活新模型版本"| MLScorer
 ```
 
 ---
 
-## 二、 阶段一：四分支显式决策特征树（0 Token、毫秒级）
+## 二、 统一特征工程（28 维结构化特征向量 `FeatureVector v1`）
 
-### 2.1 应用宣称领域初判（Domain Classifier）
-- **福利诱惑/广告马甲类**：`领鸡蛋、免费鸡蛋、免费领、领红包、走路赚钱、看视频赚钱、天天领、强力清理、极速清理、手机降温、病毒查杀、省电大师、WiFi万能、福利、大奖、抽奖、提现、红包、免费送、领现金`
-- **基础生活工具类**：`日历、万年历、手电筒、天气、计算器、计步、广场舞、戏曲、养生、壁纸、铃声、放大镜、时钟、闹钟`
-- **通信或守护类**：`微信、电话、短信、通讯、拨号、联系人、钉钉、QQ、守护`
-- **普通第三方应用**：其余应用
+所有机器学习算法共享同一套确定性特征提取器 `FeatureExtractor`（版本标记 `v1`，保障训练与在线推理特征严格对齐）：
 
-### 2.2 四条子树节点权重表
-
-| 所属子树 | 特征判定条件 | 权重分 | 安全含义 |
-| :--- | :--- | :---: | :--- |
-| **根节点** | `edu.hdu.silverguard*` 官方应用 | 直接 `0` | 自身守护软件，跳过 LLM |
-| **根节点** | 系统核心/主流可信包名前缀（`com.android.*`、`com.tencent.mm` 等） | 直接 `8` | 高可信正规应用，低危直出 |
-| **A. 来源子树** | 非官方商店侧载安装（`is_sideloaded == true`） | `+14` | 网页/微信群诱导侧载高危信号 |
-| **A. 命名子树** | 领域判定为 `福利诱惑/广告马甲类` | `+22` | 适老诈骗典型外衣 |
-| **B. 隐私子树** | 短信权限（`READ_SMS` / `RECEIVE_SMS` / `SEND_SMS`） | `1项 +18` / `≥2项 +24` | 窃取银行/支付短信验证码 |
-| **B. 隐私子树** | 通话/通讯录（`READ_CALL_LOG` / `READ_CONTACTS` / `PROCESS_OUTGOING_CALLS`） | `1项 +10` / `≥2项 +16` | 窃取亲友通讯链实施仿冒诈骗 |
-| **B. 隐私子树** | 剪贴板探测特征（`CLIPBOARD_ACCESS`） | `+14` | 窃取复制密码、口令或卡号 |
-| **C. 劫持子树** | 无障碍服务（`BIND_ACCESSIBILITY_SERVICE`） | `+24` | 接管屏幕点击与自动授权 |
-| **C. 劫持子树** | 安装未知应用（`REQUEST_INSTALL_PACKAGES`） | `+18` | 诱导静默安装“全家桶” |
-| **C. 劫持子树** | 全局悬浮窗（`SYSTEM_ALERT_WINDOW`） | `+16` | 强弹全屏无法关闭的伪装弹窗 |
-| **C. 保活子树** | 注册 `BOOT_COMPLETED` 开机自启组件 | `+10` | 重启手机后隐蔽保活弹广告 |
-| **D. 交叉矛盾叶 1** | `(福利诱惑类 OR 基础工具类)` **AND** `(短信 OR 通话 OR 剪贴板)` | `+16` | 宣称用途与通信隐私强烈背离 |
-| **D. 交叉矛盾叶 2** | `福利诱惑类` **AND** `(悬浮窗 OR 未知安装)` | `+12` | 福利诱饵叠加弹窗/拉活劫持 |
-| **常规叶** | 上述未命中，仅含定位/相机/设备态等基础权限 | 每项 `+4` | 常规权限低分放行 |
-
-$$
-\text{tree\_score} = \min\Big(98,\ \sum_{i \in \text{HitNodes}} w_i\Big)
-$$
-
-### 2.3 阈值闸门与社区级降本收益
-- **默认阈值**：`TREE_LLM_THRESHOLD = 45`（支持管理员在 Web 情报台动态调整 `10~90`）。
-- **降本公式**：
-
-$$
-\text{TokenSavedRatio} = \frac{N_{\text{total}} - N_{\text{actual\_llm\_calls}}}{N_{\text{total}}} \times 100\%
-$$
-
-- **社区推广规模效应**：当社区里第 1 位老人手机上扫描出《免费领鸡蛋》并经 LLM 确认后，结果写入 Redis L1 + PostgreSQL L2 缓存及 `threat_intelligence` 表；当社区内第 2 位、第 100 位老人遇到同款软件时，**直接命中缓存/社区情报库（0 Token、10ms 响应）**，大幅支撑千人级社区低成本运营！
+| 特征分组 | 维数 | 具体特征字段（`feature_vector` JSONB 键名） | 安全语义 |
+| :--- | :---: | :--- | :--- |
+| **1. 来源与安装渠道** | 2 | `is_sideloaded`, `is_trusted_prefix` | 侧载 APK 是老年人中招最主要入口 |
+| **2. 命名语义特征** | 5 | `bait_keyword_hits`, `utility_keyword_hits`, `comm_keyword_hits`, `app_name_len`, `has_promo_number` | 刻画“领鸡蛋/领红包/清理大师/送30枚”等适老诈骗命名模式 |
+| **3. 权限总量特征** | 3 | `total_perm_count`, `high_risk_perm_count`, `high_risk_perm_ratio` | 权限申请规模与高危权限占比 |
+| **4. 敏感权限二值向量** | 12 | `perm_read_sms`, `perm_receive_sms`, `perm_send_sms`, `perm_read_call_log`, `perm_read_contacts`, `perm_system_alert_window`, `perm_request_install`, `perm_accessibility`, `perm_boot_completed`, `perm_fine_location`, `perm_record_audio`, `perm_read_phone_state` | 细粒度刻画短信验证码窃取、通讯录窃取、弹窗与静默安装能力 |
+| **5. 运行时/行为信号** | 2 | `behavior_clipboard`, `behavior_boot_receiver` | 剪贴板探测、显式导出开机广播组件 |
+| **6. 跨维交叉矛盾特征** | 4 | `cross_bait_x_sms_call`, `cross_bait_x_overlay_install`, `cross_utility_x_comm_priv`, `cross_sideload_x_high_risk` | **最核心判别特征**：显式捕捉“福利/工具外衣 × 通信隐私/劫持能力”的语义矛盾 |
 
 ---
 
-## 三、 阶段二：LLM 语义二次确认 Prompt 契约
+## 三、 可插拔多算法机器学习框架（Strategy Pattern）
 
-仅对 `tree_score >= threshold` 且未命中缓存的样本发起调用，严格要求输出标准 JSON：
-```json
-{
-  "risk_score": 98,
-  "risk_level": "CRITICAL",
-  "summary": "一句话风险结论(<=32字)",
-  "mismatch_reason": "结合特征树命中路径与语义矛盾的二次确认报告(80-150字)",
-  "elder_speech": "给老年人语音播报的大白话提醒(<=60字，温和清晰)",
-  "child_advice": "给子女的具体处置建议(<=70字)"
-}
-```
-若未配置 `LLM_API_KEY` 或网络超时，自动降级至结构化语义兜底引擎（`feature-tree+semantic-fallback`），返回完全同构的字段。
+后端通过抽象基类 `BaseRiskScorer` 统一封装所有阶段一模型，输入 28 维向量 `x`，统一返回 `ScorePrediction(score: int, probability: float, top_factors: list[str], algorithm: str, model_version: str)`：
 
----
-
-## 四、 动态流氓行为监测引擎（端侧规则树 + 服务端防抖 + 情报聚合）
-
-运行于长辈端 `SilverGuardAccessibilityService`，服务端结合 Redis `sg:rate:event:{device_id}:{pkg}:{event_type}`（`TTL = 6s`）做二次防抖：
-
-| 事件类型 | 端侧触发条件 | 老人端即时防护 | 云端处理与情报联动 |
+| 算法标识 (`algorithm`) | 底层实现 | 适用阶段与核心优势 | 可解释性输出 |
 | :--- | :--- | :--- | :--- |
-| **`BLOCKED_LAUNCH`** | 打开子女已拉黑包名 | 0-Token 立即 `GLOBAL_ACTION_HOME` 强制退回桌面 + 语音提醒 | 写 `security_events` → 推给绑定子女与管理员 |
-| **`SETTINGS_HIJACK`** | 非白名单 App 12s 内引导跳入系统设置敏感页（无障碍/未知安装/悬浮窗/设备管理） | 极危红标 `TYPE_ACCESSIBILITY_OVERLAY` 遮罩 + TTS + 一键返回桌面 | 写事件 + 递增社区情报表 + 推强告警给绑定子女与管理员 |
-| **`AD_POPUP`** | 前台窗口文本命中 ≥ 2 个高危诱导特征词（免费领鸡蛋/恭喜中大奖/88元现金/跳过( 等） | 高危遮罩 + 劝阻语音 + 一键返回桌面 | 写事件 + 云端二次定性 + 推告警 |
-| **`ILLEGAL_JUMP`** | 10s 状态机捕获连续 3 跳跨应用切换，或高危 App 强跳 `PackageInstaller`/外部浏览器 | 警告遮罩 + 劝阻语音 + 一键返回桌面 | 写事件 + 链路存证 + 推告警 |
+| **`rule_tree`** | 4 分支显式加权决策特征树 | **冷启动零样本基线**；确定性强、零训练依赖、永远可作为兜底 | 输出每条命中的子树决策路径（`tree_paths`） |
+| **`logistic_regression`** | `sklearn.linear_model.LogisticRegression` (L2 + StandardScaler) | **线性基准模型**；训练毫秒级、防过拟合，适合报告算法对比基线 | 输出权重贡献 Top-5 正/负特征系数 |
+| **`random_forest`** | `sklearn.ensemble.RandomForestClassifier` | **小样本主力推荐**；对几十~数百条特征样本鲁棒性极高，非线性表达强 | 输出全局 `feature_importances_` 与样本命中高危特征 |
+| **`gbdt`** | `sklearn.ensemble.GradientBoostingClassifier` | **高精度主力模型**；梯度提升树最擅长挖掘“名称 × 权限”高阶交叉特征 | 输出提升树特征重要度与命中因子 |
+| **`mlp`** | `sklearn.neural_network.MLPClassifier` (StandardScaler + 2 层隐层) | **神经网络对比维度**；展示浅层深度学习在表格特征上的表现对比 | 输出输入特征显著性贡献与校准概率 |
+
+### 专属恶意样本特征库（`app_feature_samples`）与自动化重训闭环
+1. **样本来源与权重分级**：
+   - `ADMIN_CONFIRMED`（全局管理员定性流氓/误报）：置信权重 `1.0`（黄金真值）；
+   - `LLM_VERIFIED`（阶段二 LLM 高置信裁决，如 `risk_score >= 80` 标 `1`、`<= 20` 标 `0`）：置信权重 `0.85`；
+   - `USER_FEEDBACK`（子女端拉黑/标记信任）：置信权重 `0.7`；
+   - `SEED_CORPUS`（内置 60+ 条涵盖中国适老场景典型流氓软件与正规应用的初始化种子样本，保证系统首次启动即可直接跑通所有 5 种 ML 算法训练与对比！）：权重 `0.6`。
+2. **一键多算法对比训练（`POST /api/admin/ml/train`）**：
+   - 管理员可在后台指定单个算法或一键跑全量对比（`["logistic_regression", "random_forest", "gbdt", "mlp"]`）；
+   - 后端使用分层交叉验证 / 留出验证集计算 `accuracy`、`precision`、`recall`、`f1`、`roc_auc` 与混淆矩阵，将模型序列化为 `.joblib` 存入 `server-backend/artifacts/models/`，元数据写入 `ml_model_versions`；
+   - 管理员调用 `POST /api/admin/ml/models/{id}/activate` 即可**零停机热切换线上激活的阶段一判断模型**！
+
+---
+
+## 四、 三区间双阈值主动学习路由 + LLM 二次确认
+
+- **低阈值 `T_low`（默认 `35`）**：`ml_score < 35` 直接放行（0 Token）；
+- **高阈值 `T_high`（默认 `85`）**：
+  - `35 <= ml_score < 85`（灰色不确定区）→ 强制进入 **Stage 2 LLM 语义二次确认**，既消除误报，又将 LLM 裁决自动沉淀为新训练样本；
+  - `ml_score >= 85`（极高危区）→ 立即定性高危；若缓存未命中，调用一次 LLM 生成面向老年人的大白话劝阻语音与精准语义背离拆解并写入社区共享缓存（后续社区内所有同类设备 0 Token 复用）。
+- **无 Key / 超时降级**：当未配置 `LLM_API_KEY` 或网络异常时，自动切至结构化语义兜底模板引擎，保证全链路零中断。
+
+---
+
+## 五、 端侧无障碍动态行为规则引擎
+
+运行于长辈端 `SilverGuardAccessibilityService`，服务端结合 TTL Store `6s` 防抖令牌避免告警风暴：
+1. **`BLOCKED_LAUNCH`**：打开子女拉黑包名 → 0-Token 秒退桌面 + 语音提醒；
+2. **`SETTINGS_HIJACK`**：非白名单 App 12s 内诱导跳入系统无障碍/未知来源安装/悬浮窗设置页 → 极危红标遮罩 + 一键回桌面；
+3. **`AD_POPUP`**：前台窗口命中 ≥ 2 个诈骗/领奖诱导特征词 → 高危遮罩 + 上报；
+4. **`ILLEGAL_JUMP`**：10s 状态机捕获连续 3 跳或强跳安装器/外部下载页 → 警告遮罩 + 链路存证。

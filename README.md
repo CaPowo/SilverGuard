@@ -26,7 +26,7 @@
 | 分支名称 | 对应目录 | 负责子系统 | 核心技术栈 |
 | :--- | :--- | :--- | :--- |
 | **`main`** | `docs/`, `README.md` | 全局工程规范、ER/API 文档基线与稳定发布主干 | Markdown + Mermaid |
-| **`feat/server-backend`** | `server-backend/`, `deploy/` | 服务器后端（API + WebSocket + 特征树/LLM + RBAC + 情报聚合） | Python 3.13 + FastAPI + **PostgreSQL 16** + **Redis 7** + SQLAlchemy 2.0 + Alembic |
+| **`feat/server-backend`** | `server-backend/` | 服务器后端（API + WebSocket + 15表 PG + TTL 缓存 + 专属特征库与多算法 ML/LLM + RBAC + 情报聚合） | Python 3.13 (`uv`) + FastAPI + **PostgreSQL 18** + Redis/TTLStore + SQLAlchemy 2.0 + Alembic + scikit-learn |
 | **`feat/server-frontend`** | `server-frontend/`, `deploy/` | 服务器 Web 前端（普通子女亲情监控台 + 全局管理员社区情报大屏） | Vue 3 + Vite + TypeScript + Tailwind CSS + ECharts |
 | **`feat/android-app`** | `android-app/` | 手机端主 App 本体（长辈守护模式 + 子女多设备登录监护模式） | Kotlin + Jetpack Compose + Material 3 + OkHttp + AccessibilityService + TTS |
 | **`feat/mock-rogue-app`** | `mock-rogue-app/` | 演示靶机 App（《天天免费领鸡蛋》） | Kotlin + Jetpack Compose（静态权限埋点 + 动态行为触发台） |
@@ -39,8 +39,8 @@
 | :--- | :--- | :--- |
 | 01 | [01-工程规范与Git分支管理.md](docs/01-工程规范与Git分支管理.md) | 目录规范、分支策略、Commit 规范、各端代码规范、安全与纯净源码包红线 |
 | 02 | [02-系统架构与产品需求规格书(PRD).md](docs/02-系统架构与产品需求规格书(PRD).md) | 四端生产架构、多用户 RBAC（普通用户/全局管理员）与 P0/P1 需求矩阵 |
-| 03 | [03-两阶段混合检测算法设计(特征树+LLM).md](docs/03-两阶段混合检测算法设计(特征树+LLM).md) | 4 子树决策特征树、阈值闸门降本公式、L1/L2 双级缓存、LLM 契约与社区情报联动 |
-| 04 | [04-前后端与移动端API及WebSocket接口契约.md](docs/04-前后端与移动端API及WebSocket接口契约.md) | JWT/DeviceToken 鉴权、普通用户/管理员/设备端全量 REST API 与 WebSocket 协议 |
-| 05 | [05-数据库设计与服务器部署方案.md](docs/05-数据库设计与服务器部署方案.md) | **PostgreSQL 16 完整 8 表 ER 图与 DDL 建表语句**、**Redis 7 Keyspace/TTL 规范**、Docker Compose + Nginx 部署方案 |
+| 03 | [03-两阶段混合检测算法设计(特征树+LLM).md](docs/03-两阶段混合检测算法设计(特征树+LLM).md) | 28 维专属恶意特征库、可插拔 5 算法 ML 框架（rule_tree/LR/RF/GBDT/MLP）、主动学习三区间漏斗与数据飞轮 |
+| 04 | [04-前后端与移动端API及WebSocket接口契约.md](docs/04-前后端与移动端API及WebSocket接口契约.md) | JWT/Refresh/DeviceToken 鉴权、普通用户/管理员/ML训练与模型热切换全量 API 及 WS 协议 |
+| 05 | [05-数据库设计与服务器部署方案.md](docs/05-数据库设计与服务器部署方案.md) | **PostgreSQL 18 完整 15 表 ER 图**、TTL 缓存层策略与纯 Windows `uv` 运行指南 |
 | 06 | [06-UI交互设计规范与靶机测试方案.md](docs/06-UI交互设计规范与靶机测试方案.md) | 长辈端/子女端/Web（普通用户+管理员大屏）交互设计、靶机埋点与含 RBAC/TTL 的验收用例 |
 | 07 | [07-开发里程碑与期末交付清单.md](docs/07-开发里程碑与期末交付清单.md) | 分支推进排期、验收门槛、期末报告章节与纯净源码打包清单 |
