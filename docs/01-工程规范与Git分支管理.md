@@ -70,8 +70,8 @@ SilverGuard/
   - `alembic/`: PostgreSQL 18（16 表）版本化迁移脚本
 - **安全与权限红线**：
   1. 密码必须采用 `bcrypt` 加盐哈希入库；设备凭证 `device_token` 入库必须存 SHA-256 哈希；
-  2. 所有普通用户接口必须通过 `require_device_access(current_user, device_id)` 校验 `device_bindings` 有效绑定记录，否则强制返回 `403 Forbidden`；
-  3. 所有 `/api/admin/*` 接口必须通过 `require_admin(current_user)` 校验 `role == 'ADMIN'`，普通用户访问一律 `403 Forbidden`；
+  2. 所有普通用户接口必须通过 `verify_device_access(current_user, device_id, db)` 校验 `device_bindings` 有效绑定记录，否则强制返回 `403 Forbidden`；
+  3. 所有 `/api/v1/admin/*` 接口必须通过 `require_admin(current_user)` 校验 `role == 'ADMIN'`，普通用户访问一律 `403 Forbidden`；
   4. 6 位亲情绑定码严格存 TTL 缓存层（生产 Redis 7 / 纯 Windows 内存 TTL）并强制设置 `TTL = 600s`（10 分钟过期），成功绑定后立即消费删除。
 
 ### 3.2 服务器 Web 前端（`server-frontend/`）
@@ -81,7 +81,7 @@ SilverGuard/
 ### 3.3 Android 客户端（`android-app/` & `mock-rogue-app/`）
 - **核心技术栈**：Kotlin + Jetpack Compose + Material 3 + Coroutines + OkHttp（REST + WebSocket），`minSdk = 24`，`compileSdk = 37`（`targetSdk = 37`）。
 - **认证与安全存储**：
-  - 长辈端首次启动自动调用 `/api/devices/register` 获取永久 `device_id` + `device_token` 并安全存入 `SharedPreferences`；每次需要绑定子女时再点击生成 10 分钟有效的 6 位绑定码（界面带倒计时显示！）；
+  - 长辈端首次启动自动调用 `/api/v1/elder/register` 获取永久 `device_id` + `device_token` 并安全存入 `SharedPreferences`；每次需要绑定子女时再点击生成 10 分钟有效的 6 位绑定码（界面带倒计时显示！）；
   - 子女端必须登录账号获取 JWT Token，支持在顶部切换名下绑定的多台长辈设备，也可随时输入新的 6 位绑定码添加新设备。
 - **Android 13~16 兼容红线**：`network_security_config.xml`、`FOREGROUND_SERVICE_DATA_SYNC`、`QUERY_ALL_PACKAGES`、无障碍 `TYPE_ACCESSIBILITY_OVERLAY` 优先弹窗 + `ElderAlertActivity` 兜底。
 

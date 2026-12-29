@@ -47,7 +47,7 @@ flowchart TD
 
 ## 三、 可插拔多算法机器学习框架（Strategy Pattern）
 
-后端通过抽象基类 `BaseRiskScorer` 统一封装所有阶段一模型，输入 28 维向量 `x`，统一返回 `ScorePrediction(score: int, probability: float, top_factors: list[str], algorithm: str, model_version: str)`：
+后端通过抽象基类 `BaseRiskScorer` 统一封装所有阶段一模型，输入 28 维向量 `x`，统一返回 `ScorePrediction(score: int, probability: float, algorithm: str, model_version: str, explanations: list[str], domain: str)`：
 
 | 算法标识 (`algorithm`) | 底层实现 | 适用阶段与核心优势 | 可解释性输出 |
 | :--- | :--- | :--- | :--- |
@@ -63,10 +63,10 @@ flowchart TD
    - `LLM_VERIFIED`（阶段二 LLM 高置信裁决，如 `risk_score >= 80` 标 `1`、`<= 20` 标 `0`）：置信权重 `0.85`；
    - `USER_FEEDBACK`（子女端拉黑/标记信任）：置信权重 `0.7`；
    - `SEED_CORPUS`（内置 60+ 条涵盖中国适老场景典型流氓软件与正规应用的初始化种子样本，保证系统首次启动即可直接跑通所有 5 种 ML 算法训练与对比！）：权重 `0.6`。
-2. **一键多算法对比训练（`POST /api/admin/ml/train`）**：
+2. **一键多算法对比训练（`POST /api/v1/admin/ml/train`）**：
    - 管理员可在后台指定单个算法或一键跑全量对比（`["logistic_regression", "random_forest", "gbdt", "mlp"]`）；
    - 后端使用分层交叉验证 / 留出验证集计算 `accuracy`、`precision`、`recall`、`f1`、`roc_auc` 与混淆矩阵，将模型序列化为 `.joblib` 存入 `server-backend/artifacts/models/`，元数据写入 `ml_model_versions`；
-   - 管理员调用 `POST /api/admin/ml/models/{id}/activate` 即可**零停机热切换线上激活的阶段一判断模型**！
+   - 管理员调用 `POST /api/v1/admin/ml/models/{id}/activate` 即可**零停机热切换线上激活的阶段一判断模型**！
 
 ---
 
@@ -92,5 +92,5 @@ flowchart TD
 | **`BLOCKED_LAUNCH`** | 上报 `package_name` 命中该设备拉黑列表（`app_audits.control_status = BLOCKED`） | **`FORCE_HOME_AND_WARN`**（0-Token 秒退安全桌面 + 红卡 + TTS） |
 | **`SETTINGS_HIJACK`** | 目标进入 `com.android.settings` / 安装器且 `visible_text` 含敏感设置词（无障碍/未知来源/悬浮窗/设备管理），且后端 12s 跳转窗口内上一应用为非白名单第三方 App | **`FORCE_HOME_AND_WARN`**（极危强阻断 + 退桌面 + 语音劝阻） |
 | **`AD_POPUP`** | 非白名单第三方 App 窗口 `visible_text` 命中 ≥ 2 个后台可配诈骗/领奖诱导特征词 | **`SHOW_WARNING_OVERLAY`**（高危遮罩 + 语音提醒 + 一键回桌面） |
-| **`ILLEGAL_JUMP`** | 后端 10s 滑动窗口捕获连续 3 跳非桌面跨包切换，或非白名单 App 强跳伪装下载页/安装器/外部下载页 | **`SHOW_WARNING_OVERLAY`**（警示遮罩 + 链路存证） |
+| **`ILLEGAL_JUMP`** | 后端 `12s` 滑动跳转历史中捕获 `4s` 内连续 3 跳非桌面跨包切换，或非白名单 App 强跳伪装下载页/安装器/外部下载页 | **`SHOW_WARNING_OVERLAY`**（警示遮罩 + 链路存证） |
 | **正常界面** | 未命中任何风险规则 | **`NOOP`**（无打扰、不入库） |
