@@ -79,7 +79,7 @@
 | `community_verdict` | `OBSERVING` \| `CONFIRMED_ROGUE` \| `FALSE_POSITIVE` |
 | `directive_action` | `NOOP` \| `SHOW_WARNING_OVERLAY` \| `FORCE_HOME_AND_WARN` \| `SHOW_FAMILY_MESSAGE` \| `TRIGGER_APP_SCAN` |
 | `ml_algorithm` | `rule_tree` \| `logistic_regression` \| `random_forest` \| `gbdt` \| `mlp` |
-| `sample_source` | `SEED_CORPUS` \| `LLM_VERIFIED` \| `ADMIN_CONFIRMED` \| `USER_FEEDBACK` |
+| `sample_source` | `PUBLIC_DATASET` \| `SEED_CORPUS` \| `LLM_VERIFIED` \| `ADMIN_CONFIRMED` \| `USER_FEEDBACK` |
 
 ---
 
