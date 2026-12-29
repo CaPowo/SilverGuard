@@ -455,7 +455,7 @@ onMounted(async () => {
     <section class="sg-card p-6">
       <div class="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#ECE4D2]">
         <div>
-          <h2 class="text-sm font-bold text-[#26221C]">专属 28 维特征样本库</h2>
+          <h2 class="text-sm font-bold text-[#26221C]">专属 {{ sampleList?.summary.feature_dim ?? 40 }} 维特征样本库</h2>
           <p v-if="sampleList" class="text-xs text-[#968C7C] mt-0.5 tabular-nums">
             共 {{ sampleList.summary.total_samples }} 条（恶意 {{ sampleList.summary.rogue_samples }} · 良性 {{ sampleList.summary.benign_samples }}）
           </p>
@@ -469,9 +469,11 @@ onMounted(async () => {
           </select>
           <select v-model="sampleSourceFilter" class="sg-input py-1.5 text-xs" @change="loadSamples(1)">
             <option value="">全部来源</option>
-            <option value="SEED_CORPUS">冷启动语料</option>
+            <option value="PUBLIC_DATASET">公开真实数据集</option>
+            <option value="SEED_CORPUS">中文适老语料</option>
             <option value="LLM_VERIFIED">LLM 回流</option>
             <option value="ADMIN_CONFIRMED">人工定性</option>
+            <option value="USER_FEEDBACK">家庭端反馈</option>
           </select>
           <button type="button" class="sg-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 text-xs cursor-pointer" @click="showBulkModal = true">
             <Upload class="w-3.5 h-3.5" /> 批量导入

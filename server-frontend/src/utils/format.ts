@@ -38,7 +38,8 @@ export const ALGORITHM_LABEL: Record<MlAlgorithm, string> = {
 }
 
 export const SAMPLE_SOURCE_LABEL: Record<string, string> = {
-  SEED_CORPUS: '内置冷启动语料',
+  PUBLIC_DATASET: '公开真实数据集 (NATICUSdroid)',
+  SEED_CORPUS: '中文适老领域语料',
   LLM_VERIFIED: 'LLM 主动学习回流',
   ADMIN_CONFIRMED: '管理员人工定性',
   USER_FEEDBACK: '家庭端反馈标注',
