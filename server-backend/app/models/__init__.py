@@ -8,6 +8,7 @@ from app.models.entities import (
     DeviceBindingLog,
     ElderDevice,
     LlmCache,
+    LlmProvider,
     MlModelVersion,
     RemoteCommand,
     SecurityEvent,
@@ -31,6 +32,7 @@ __all__ = [
     "ThreatIntelligence",
     "AppFeatureSample",
     "MlModelVersion",
+    "LlmProvider",
     "LlmCache",
     "SystemConfig",
 ]

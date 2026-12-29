@@ -1,6 +1,6 @@
-"""Initial 15-table production schema for SilverGuard (PostgreSQL 18 + JSONB + ML Feature Library)
+"""Initial 16-table production schema for SilverGuard (PostgreSQL 18 + JSONB + Multi-Provider LLM Pool + ML Feature Library)
 
-Revision ID: 0001_initial_15_tables
+Revision ID: 0001_initial_16_tables
 Revises:
 Create Date: 2026-12-29 15:30:00
 """
@@ -12,7 +12,7 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0001_initial_15_tables"
+revision: str = "0001_initial_16_tables"
 down_revision: Union[str, None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -319,7 +319,35 @@ def upgrade() -> None:
     )
     op.create_index("idx_ml_models_active", "ml_model_versions", ["is_active"])
 
-    # 14. llm_cache
+    # 14. llm_providers (Multi-Provider Failover & Quota Pool)
+    op.create_table(
+        "llm_providers",
+        sa.Column("id", sa.BigInteger(), autoincrement=True, nullable=False),
+        sa.Column("name", sa.String(length=64), nullable=False),
+        sa.Column("provider_type", sa.String(length=32), nullable=False, server_default="openai_compatible"),
+        sa.Column("base_url", sa.String(length=255), nullable=False),
+        sa.Column("model_name", sa.String(length=128), nullable=False),
+        sa.Column("api_key_encrypted", sa.Text(), nullable=False, server_default=""),
+        sa.Column("priority", sa.SmallInteger(), nullable=False, server_default="10"),
+        sa.Column("timeout_seconds", sa.SmallInteger(), nullable=False, server_default="18"),
+        sa.Column("daily_token_limit", sa.Integer(), nullable=True),
+        sa.Column("daily_tokens_used", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("daily_calls_count", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("quota_date", sa.Date(), nullable=False, server_default=sa.func.current_date()),
+        sa.Column("total_failures", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("cooldown_until", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("last_error", sa.Text(), nullable=False, server_default=""),
+        sa.Column("is_enabled", sa.Boolean(), nullable=False, server_default=sa.text("true")),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.CheckConstraint("provider_type IN ('openai_compatible', 'ollama')", name="ck_llm_provider_type"),
+        sa.CheckConstraint("priority >= 1 AND priority <= 100", name="ck_llm_provider_priority"),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("name"),
+    )
+    op.create_index("idx_llm_providers_routing", "llm_providers", ["is_enabled", "priority"])
+
+    # 15. llm_cache
     op.create_table(
         "llm_cache",
         sa.Column("cache_key", sa.String(length=64), nullable=False),
@@ -333,7 +361,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("cache_key"),
     )
 
-    # 15. system_configs
+    # 16. system_configs
     op.create_table(
         "system_configs",
         sa.Column("config_key", sa.String(length=64), nullable=False),
@@ -348,6 +376,7 @@ def downgrade() -> None:
     for table in (
         "system_configs",
         "llm_cache",
+        "llm_providers",
         "ml_model_versions",
         "app_feature_samples",
         "threat_intelligence",

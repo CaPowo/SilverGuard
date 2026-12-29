@@ -12,6 +12,7 @@ from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ttl_store import get_ttl_store
+from app.ml.registry import model_registry
 from app.models.entities import (
     AppAudit,
     AppFeatureSample,
@@ -23,7 +24,7 @@ from app.models.entities import (
     ThreatIntelligence,
     User,
 )
-from app.services.detection_pipeline import public_policy_view
+from app.services.policy_store import get_policy
 
 RISK_RANK = {"SAFE": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
 
@@ -33,14 +34,13 @@ async def recalculate_device_health_score(db: AsyncSession, device_id: uuid.UUID
     if not device:
         return 100
 
-    audits_res = await db.execute(select(AppAudit).where(AppAudit.device_id == device_id))
-    audits = audits_res.scalars().all()
-
+    audits = list((await db.execute(select(AppAudit).where(AppAudit.device_id == device_id))).scalars().all())
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
-    events_res = await db.execute(
-        select(SecurityEvent).where(SecurityEvent.device_id == device_id, SecurityEvent.created_at >= cutoff)
+    events = list(
+        (await db.execute(select(SecurityEvent).where(SecurityEvent.device_id == device_id, SecurityEvent.created_at >= cutoff)))
+        .scalars()
+        .all()
     )
-    events = events_res.scalars().all()
 
     score = 100
     for app in audits:
@@ -69,17 +69,17 @@ async def aggregate_threat_intelligence_from_audit(db: AsyncSession, audit: AppA
     if audit.risk_level not in ("HIGH", "CRITICAL") and audit.risk_score < 55:
         return None
 
-    res = await db.execute(select(ThreatIntelligence).where(ThreatIntelligence.package_name == audit.package_name))
-    intel = res.scalar_one_or_none()
+    intel = (
+        await db.execute(select(ThreatIntelligence).where(ThreatIntelligence.package_name == audit.package_name))
+    ).scalar_one_or_none()
 
-    # Count distinct affected devices & average risk score accurately from app_audits
-    agg_res = await db.execute(
-        select(
-            func.count(distinct(AppAudit.device_id)),
-            func.avg(AppAudit.risk_score),
-        ).where(AppAudit.package_name == audit.package_name, AppAudit.risk_score >= 55)
-    )
-    dev_count, avg_score = agg_res.one()
+    dev_count, avg_score = (
+        await db.execute(
+            select(func.count(distinct(AppAudit.device_id)), func.avg(AppAudit.risk_score)).where(
+                AppAudit.package_name == audit.package_name, AppAudit.risk_score >= 55
+            )
+        )
+    ).one()
     dev_count = int(dev_count or 1)
     avg_dec = Decimal(f"{float(avg_score or audit.risk_score):.2f}")
 
@@ -89,8 +89,7 @@ async def aggregate_threat_intelligence_from_audit(db: AsyncSession, audit: AppA
         intel.avg_risk_score = avg_dec
         if RISK_RANK.get(audit.risk_level, 0) > RISK_RANK.get(intel.max_risk_level, 0):
             intel.max_risk_level = audit.risk_level
-        merged_perms = list(dict.fromkeys((intel.common_high_risk_perms or []) + (audit.high_risk_perms or [])))[:12]
-        intel.common_high_risk_perms = merged_perms
+        intel.common_high_risk_perms = list(dict.fromkeys((intel.common_high_risk_perms or []) + (audit.high_risk_perms or [])))[:12]
         intel.latest_ai_summary = audit.summary or intel.latest_ai_summary
         intel.last_seen_at = datetime.now(timezone.utc)
     else:
@@ -111,13 +110,14 @@ async def aggregate_threat_intelligence_from_audit(db: AsyncSession, audit: AppA
 
 
 async def aggregate_threat_intelligence_from_event(db: AsyncSession, event: SecurityEvent) -> ThreatIntelligence:
-    res = await db.execute(select(ThreatIntelligence).where(ThreatIntelligence.package_name == event.package_name))
-    intel = res.scalar_one_or_none()
+    intel = (
+        await db.execute(select(ThreatIntelligence).where(ThreatIntelligence.package_name == event.package_name))
+    ).scalar_one_or_none()
 
-    dev_res = await db.execute(
-        select(func.count(distinct(SecurityEvent.device_id))).where(SecurityEvent.package_name == event.package_name)
+    event_dev_count = int(
+        (await db.execute(select(func.count(distinct(SecurityEvent.device_id))).where(SecurityEvent.package_name == event.package_name))).scalar()
+        or 1
     )
-    event_dev_count = int(dev_res.scalar() or 1)
 
     if intel:
         intel.total_event_count += 1
@@ -144,7 +144,7 @@ async def aggregate_threat_intelligence_from_event(db: AsyncSession, event: Secu
 
 
 def compute_cost_metrics(audits: list[AppAudit]) -> dict[str, Any]:
-    policy = public_policy_view()
+    policy = get_policy()
     total = len(audits)
     llm_count = sum(1 for a in audits if a.llm_triggered)
     cache_hits = sum(1 for a in audits if a.cache_hit)
@@ -156,16 +156,16 @@ def compute_cost_metrics(audits: list[AppAudit]) -> dict[str, Any]:
         "cache_hit_count": cache_hits,
         "llm_verified_count": llm_count,
         "token_saved_percent": saved_pct,
-        "active_algorithm": policy["active_algorithm"],
-        "active_model_version": policy["active_model_version"],
-        "threshold_low": policy["threshold_low"],
-        "threshold_high": policy["threshold_high"],
+        "active_algorithm": model_registry.active_scorer.algorithm,
+        "active_model_version": model_registry.active_scorer.model_version,
+        "threshold_low": int(policy["ml_threshold_low"]),
+        "threshold_high": int(policy["ml_threshold_high"]),
     }
 
 
 async def build_admin_intelligence_overview(db: AsyncSession) -> dict[str, Any]:
     ttl_store = get_ttl_store()
-    policy = public_policy_view()
+    policy = get_policy()
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
 
     total_users = int((await db.execute(select(func.count(User.id)))).scalar() or 0)
@@ -175,18 +175,14 @@ async def build_admin_intelligence_overview(db: AsyncSession) -> dict[str, Any]:
     online_count = 0
     guard_count = 0
     for d in devices:
-        live = await ttl_store.get_device_online(str(d.id))
-        if live:
+        if await ttl_store.get_device_online(str(d.id)):
             online_count += 1
         if d.guard_enabled:
             guard_count += 1
 
     avg_health = round(sum(d.health_score for d in devices) / total_devices, 1) if total_devices else 100.0
 
-    # Today's events & breakdown
-    today_events = list(
-        (await db.execute(select(SecurityEvent).where(SecurityEvent.created_at >= cutoff))).scalars().all()
-    )
+    today_events = list((await db.execute(select(SecurityEvent).where(SecurityEvent.created_at >= cutoff))).scalars().all())
     breakdown = {"AD_POPUP": 0, "SETTINGS_HIJACK": 0, "ILLEGAL_JUMP": 0, "BLOCKED_LAUNCH": 0}
     critical_today = 0
     for ev in today_events:
@@ -195,7 +191,6 @@ async def build_admin_intelligence_overview(db: AsyncSession) -> dict[str, Any]:
         if ev.risk_level == "CRITICAL":
             critical_today += 1
 
-    # Global two-stage cost funnel metrics
     all_audits = list((await db.execute(select(AppAudit))).scalars().all())
     total_audits = len(all_audits)
     llm_triggered = sum(1 for a in all_audits if a.llm_triggered)
@@ -203,12 +198,10 @@ async def build_admin_intelligence_overview(db: AsyncSession) -> dict[str, Any]:
     ml_fast_pass = max(0, total_audits - llm_triggered - cache_saved)
     eff_saved = round(((total_audits - llm_triggered) / total_audits) * 100.0, 1) if total_audits else 0.0
 
-    # Feature library & ML model counts
     sample_count = int((await db.execute(select(func.count(AppFeatureSample.id)))).scalar() or 0)
     model_count = int((await db.execute(select(func.count(MlModelVersion.id)))).scalar() or 0)
     cache_reuse_total = int((await db.execute(select(func.coalesce(func.sum(LlmCache.hit_count), 0)))).scalar() or 0)
 
-    # Community breakdown
     comms = list((await db.execute(select(Community))).scalars().all())
     comm_map = {c.id: c.name for c in comms}
     community_stats: dict[str, int] = {}
@@ -216,7 +209,6 @@ async def build_admin_intelligence_overview(db: AsyncSession) -> dict[str, Any]:
         cname = comm_map.get(d.community_id, "未分配社区")
         community_stats[cname] = community_stats.get(cname, 0) + 1
 
-    # Top community threats
     threats = list(
         (
             await db.execute(
@@ -227,15 +219,8 @@ async def build_admin_intelligence_overview(db: AsyncSession) -> dict[str, Any]:
         ).scalars().all()
     )
 
-    # Recent high-risk global events (sanitized: no personal user identity leaked)
     recent_events = list(
-        (
-            await db.execute(
-                select(SecurityEvent)
-                .order_by(SecurityEvent.created_at.desc())
-                .limit(20)
-            )
-        ).scalars().all()
+        (await db.execute(select(SecurityEvent).order_by(SecurityEvent.created_at.desc()).limit(20))).scalars().all()
     )
 
     return {
@@ -258,10 +243,10 @@ async def build_admin_intelligence_overview(db: AsyncSession) -> dict[str, Any]:
             "cache_saved_count": cache_saved,
             "llm_cache_reuse_hits": cache_reuse_total,
             "effective_token_saved_percent": eff_saved,
-            "active_algorithm": policy["active_algorithm"],
-            "active_model_version": policy["active_model_version"],
-            "threshold_low": policy["threshold_low"],
-            "threshold_high": policy["threshold_high"],
+            "active_algorithm": model_registry.active_scorer.algorithm,
+            "active_model_version": model_registry.active_scorer.model_version,
+            "threshold_low": int(policy["ml_threshold_low"]),
+            "threshold_high": int(policy["ml_threshold_high"]),
         },
         "event_type_breakdown": breakdown,
         "top_threats": threats,

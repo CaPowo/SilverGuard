@@ -1,7 +1,7 @@
 [project]
 name = "silverguard-backend"
-version = "1.0.0"
-description = "SilverGuard Backend: FastAPI + PostgreSQL 18 (15 tables) + TTL/Redis + Pluggable Multi-Algorithm ML + Threshold-Gated LLM + Multi-User RBAC"
+version = "2.0.0"
+description = "SilverGuard Backend: FastAPI /api/v1 + PostgreSQL 18 (16 tables) + TTL/Redis + Multi-Provider LLM Failover Pool + Pluggable 5-Algorithm ML + Thin-Client Dynamic Brain"
 readme = "../README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -15,6 +15,7 @@ dependencies = [
     "pydantic-settings>=2.6.0",
     "pyjwt>=2.10.0",
     "bcrypt>=4.2.0",
+    "cryptography>=44.0.0",
     "httpx>=0.28.0",
     "scikit-learn>=1.5.2",
     "joblib>=1.4.2",

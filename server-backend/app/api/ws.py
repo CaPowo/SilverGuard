@@ -1,4 +1,4 @@
-"""Authenticated Role-Aware WebSocket Endpoints."""
+"""Authenticated Role-Aware WebSocket Hub (/ws/v1/*) with Real-Time Thin-Client Telemetry."""
 from __future__ import annotations
 
 import hmac
@@ -13,12 +13,13 @@ from app.core.db import get_session_factory
 from app.core.security import decode_access_token, sha256_hex
 from app.models.entities import ElderDevice, RemoteCommand, User
 from app.schemas.device import serialize_command
+from app.services.dynamic_brain import evaluate_window_telemetry
 from app.services.ws_manager import ws_manager
 
-router = APIRouter(tags=["WebSocket Hub"])
+router = APIRouter(tags=["WebSocket Hub v1"])
 
 
-@router.websocket("/ws/device/{device_id}")
+@router.websocket("/ws/v1/device/{device_id}")
 async def device_ws_endpoint(
     websocket: WebSocket,
     device_id: str,
@@ -44,7 +45,9 @@ async def device_ws_endpoint(
                     .where(RemoteCommand.device_id == dev_uuid, RemoteCommand.status.in_(["PENDING", "DELIVERED"]))
                     .order_by(RemoteCommand.created_at.asc())
                 )
-            ).scalars().all()
+            )
+            .scalars()
+            .all()
         )
         pending_payloads = [serialize_command(c) for c in pending]
 
@@ -54,14 +57,46 @@ async def device_ws_endpoint(
             await websocket.send_text(json.dumps({"type": "REMOTE_COMMAND", "command": cmd}, ensure_ascii=False))
 
         while True:
-            msg = await websocket.receive_text()
-            if msg == "ping":
+            raw = await websocket.receive_text()
+            if raw == "ping":
                 await websocket.send_text(json.dumps({"type": "PONG", "ts": time.time()}))
+                continue
+
+            # Thin-client real-time window telemetry over WebSocket -> instant cloud directive!
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                continue
+            if isinstance(msg, dict) and msg.get("type") == "TELEMETRY_WINDOW":
+                async with factory() as db:
+                    dev_obj = await db.get(ElderDevice, dev_uuid)
+                    if dev_obj:
+                        result = await evaluate_window_telemetry(
+                            db=db,
+                            device=dev_obj,
+                            package_name=str(msg.get("package_name", "")),
+                            app_name=str(msg.get("app_name", "")),
+                            class_name=str(msg.get("class_name", "")),
+                            visible_text=str(msg.get("visible_text", "")),
+                            client_jump_chain=str(msg.get("jump_chain", "")),
+                        )
+                        await db.commit()
+                        await websocket.send_text(
+                            json.dumps(
+                                {
+                                    "type": "DIRECTIVE",
+                                    "throttled": result["throttled"],
+                                    "detected_event_type": result["detected_event_type"],
+                                    "directive": result["directive"],
+                                },
+                                ensure_ascii=False,
+                            )
+                        )
     except (WebSocketDisconnect, Exception):
         ws_manager.disconnect_device(device_id, websocket)
 
 
-@router.websocket("/ws/user")
+@router.websocket("/ws/v1/user")
 async def user_ws_endpoint(
     websocket: WebSocket,
     token: str = Query(...),
@@ -85,8 +120,8 @@ async def user_ws_endpoint(
     await ws_manager.connect_user(uid_str, role, websocket)
     try:
         while True:
-            msg = await websocket.receive_text()
-            if msg == "ping":
+            raw = await websocket.receive_text()
+            if raw == "ping":
                 await websocket.send_text(json.dumps({"type": "PONG", "ts": time.time()}))
     except (WebSocketDisconnect, Exception):
         ws_manager.disconnect_user(uid_str, websocket)

@@ -1,5 +1,5 @@
 """
-SilverGuard Production FastAPI Application Entrypoint.
+SilverGuard Production FastAPI v1 Application Entrypoint.
 """
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api import admin, auth, bindings, devices, health, ml, ws
+from app.api import admin, auth, elder, guardian, health, ml, ws
 from app.core.config import get_settings
 from app.core.db import dispose_engine, get_session_factory, init_engine
 from app.core.exceptions import register_middleware_and_handlers
@@ -34,10 +34,10 @@ async def lifespan(_app: FastAPI):
 def create_app(use_lifespan: bool = True) -> FastAPI:
     settings = get_settings()
     app = FastAPI(
-        title="银龄守护盾 (SilverGuard) 社区级反诈与亲情守护后端",
+        title="银龄守护盾 (SilverGuard) 社区级反诈与亲情守护后端 v1",
         description=(
-            "FastAPI + PostgreSQL 18 (15表架构) + TTL缓存层 + 28维专属恶意特征库 + "
-            "可插拔5算法ML框架 (rule_tree/LR/RF/GBDT/MLP) + 阈值触发LLM二次确认 + 多用户RBAC与全局社区情报总览。"
+            "纯瘦端采集 + 后端100%静/动态大脑 + 16表PostgreSQL 18 + 多平台加密LLM熔断转移池 + "
+            "后台热配system_configs + 28维专属恶意特征库与5算法可插拔ML飞轮 + 多用户RBAC。"
         ),
         version="2.0.0",
         lifespan=lifespan if use_lifespan else None,
@@ -54,8 +54,8 @@ def create_app(use_lifespan: bool = True) -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(auth.router)
-    app.include_router(devices.router)
-    app.include_router(bindings.router)
+    app.include_router(elder.router)
+    app.include_router(guardian.router)
     app.include_router(admin.router)
     app.include_router(ml.router)
     app.include_router(ws.router)

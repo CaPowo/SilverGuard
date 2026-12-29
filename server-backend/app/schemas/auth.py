@@ -1,18 +1,10 @@
-"""Authentication, User & Community Schemas."""
+"""Authentication, User & Community Schemas (v1)."""
 from __future__ import annotations
 
 import uuid
 from datetime import datetime
 
 from pydantic import BaseModel, Field
-
-
-class CommunityOut(BaseModel):
-    id: int
-    code: str
-    name: str
-    city: str
-    district: str
 
 
 class UserOut(BaseModel):
@@ -44,9 +36,6 @@ class RefreshReq(BaseModel):
     refresh_token: str = Field(..., min_length=16)
 
 
-class AuthTokenResp(BaseModel):
-    ok: bool = True
-    access_token: str
-    refresh_token: str
-    token_type: str = "bearer"
-    user: UserOut
+class PasswordChangeReq(BaseModel):
+    old_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=6, max_length=128)

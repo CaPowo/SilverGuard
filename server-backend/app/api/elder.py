@@ -1,16 +1,16 @@
-"""Elder Device Endpoints (X-Device-Id + X-Device-Token authenticated)."""
+"""Elder Thin-Client Device Namespace (/api/v1/elder/*)."""
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from fastapi import APIRouter, Depends
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
 from app.core.db import get_db
+from app.core.responses import ApiError, ok_response
 from app.core.security import generate_device_token, get_current_device
 from app.core.ttl_store import get_ttl_store
 from app.models.entities import (
@@ -19,39 +19,35 @@ from app.models.entities import (
     DeviceBindingLog,
     ElderDevice,
     RemoteCommand,
-    SecurityEvent,
 )
 from app.schemas.device import (
     AppScanReq,
     BindCodeReq,
     DeviceHeartbeatReq,
     DeviceRegisterReq,
-    DynamicEventReportReq,
+    WindowTelemetryReq,
     serialize_audit,
     serialize_command,
     serialize_device,
-    serialize_event,
 )
-from app.services.detection_pipeline import (
-    analyze_app_static_pipeline,
-    analyze_dynamic_event_pipeline,
-)
+from app.services.detection_pipeline import analyze_app_static_pipeline
+from app.services.dynamic_brain import evaluate_window_telemetry
 from app.services.intelligence import (
     aggregate_threat_intelligence_from_audit,
-    aggregate_threat_intelligence_from_event,
     compute_cost_metrics,
     recalculate_device_health_score,
 )
+from app.services.policy_store import get_policy
 from app.services.ws_manager import ws_manager
 
-router = APIRouter(prefix="/api/devices", tags=["Elder Device API"])
+router = APIRouter(prefix="/api/v1/elder", tags=["Elder Device API (Thin Client)"])
 
 
 @router.post("/register")
 async def register_elder_device(req: DeviceRegisterReq, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    """Registers a new elder device or rotates token for an existing device_uid."""
-    res = await db.execute(select(ElderDevice).where(ElderDevice.device_uid == req.device_uid.strip()))
-    device = res.scalar_one_or_none()
+    device = (
+        await db.execute(select(ElderDevice).where(ElderDevice.device_uid == req.device_uid.strip()))
+    ).scalar_one_or_none()
     raw_token, token_hash = generate_device_token()
 
     comm_id = req.community_id
@@ -81,14 +77,11 @@ async def register_elder_device(req: DeviceRegisterReq, db: AsyncSession = Depen
         db.add(device)
     await db.flush()
 
-    ttl_store = get_ttl_store()
-    await ttl_store.set_device_online(str(device.id), device.guard_enabled, get_settings().device_heartbeat_ttl_seconds)
-
-    return {
-        "ok": True,
-        "device": serialize_device(device, online=True),
-        "device_token": raw_token,
-    }
+    policy = get_policy()
+    await get_ttl_store().set_device_online(
+        str(device.id), device.guard_enabled, int(policy["device_heartbeat_ttl_seconds"])
+    )
+    return ok_response({"device": serialize_device(device, online=True), "device_token": raw_token})
 
 
 @router.post("/bind-code")
@@ -97,34 +90,24 @@ async def generate_bind_code(
     device: ElderDevice = Depends(get_current_device),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Generates a 10-minute TTL (600s) one-time 6-digit family bind code stored in TTLStore/Redis."""
-    settings = get_settings()
-    ttl_store = get_ttl_store()
-    code, expires_in = await ttl_store.issue_bind_code(
+    ttl_sec = int(get_policy()["bind_code_ttl_seconds"])
+    code, expires_in = await get_ttl_store().issue_bind_code(
         device_id=str(device.id),
         elder_name=device.elder_name,
-        ttl_seconds=settings.bind_code_ttl_seconds,
+        ttl_seconds=ttl_sec,
         force_refresh=req.force_refresh,
     )
-
-    masked = f"{code[:2]}**{code[-2:]}"
     db.add(
         DeviceBindingLog(
             device_id=device.id,
             actor_user_id=None,
             action="CODE_GENERATED",
-            code_masked=masked,
+            code_masked=f"{code[:2]}**{code[-2:]}",
             detail=f"长辈端生成 6 位时效绑定码 (TTL={expires_in}s)",
         )
     )
     await db.flush()
-
-    return {
-        "ok": True,
-        "bind_code": code,
-        "expires_in": expires_in,
-        "expires_at": int(time.time()) + expires_in,
-    }
+    return ok_response({"bind_code": code, "expires_in": expires_in, "expires_at": int(time.time()) + expires_in})
 
 
 @router.post("/heartbeat")
@@ -133,9 +116,8 @@ async def device_heartbeat(
     device: ElderDevice = Depends(get_current_device),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    settings = get_settings()
-    ttl_store = get_ttl_store()
-    await ttl_store.set_device_online(str(device.id), req.guard_enabled, settings.device_heartbeat_ttl_seconds)
+    ttl_sec = int(get_policy()["device_heartbeat_ttl_seconds"])
+    await get_ttl_store().set_device_online(str(device.id), req.guard_enabled, ttl_sec)
 
     state_changed = device.guard_enabled != req.guard_enabled
     device.guard_enabled = req.guard_enabled
@@ -146,28 +128,32 @@ async def device_heartbeat(
     device.last_seen_at = datetime.now(timezone.utc)
     await db.flush()
 
-    blocked_res = await db.execute(
-        select(AppAudit.package_name).where(
-            AppAudit.device_id == device.id,
-            AppAudit.control_status == "BLOCKED",
+    blocked_packages = list(
+        (
+            await db.execute(
+                select(AppAudit.package_name).where(
+                    AppAudit.device_id == device.id,
+                    AppAudit.control_status == "BLOCKED",
+                )
+            )
         )
+        .scalars()
+        .all()
     )
-    blocked_packages = list(blocked_res.scalars().all())
 
     if state_changed:
         await ws_manager.notify_device_guardians_and_admins(
-            db,
-            device.id,
-            {"type": "STATUS_UPDATE", "device": serialize_device(device, online=True)},
+            db, device.id, {"type": "STATUS_UPDATE", "device": serialize_device(device, online=True)}
         )
 
-    return {
-        "ok": True,
-        "online": True,
-        "guard_enabled": bool(device.guard_enabled),
-        "health_score": int(device.health_score),
-        "blocked_packages": blocked_packages,
-    }
+    return ok_response(
+        {
+            "online": True,
+            "guard_enabled": bool(device.guard_enabled),
+            "health_score": int(device.health_score),
+            "blocked_packages": blocked_packages,
+        }
+    )
 
 
 @router.post("/apps/scan")
@@ -188,13 +174,9 @@ async def upload_device_app_scan(
             behaviors=app_in.sensitive_behaviors,
             is_sideloaded=app_in.is_sideloaded,
         )
-
         existing = (
             await db.execute(
-                select(AppAudit).where(
-                    AppAudit.device_id == device.id,
-                    AppAudit.package_name == app_in.package_name,
-                )
+                select(AppAudit).where(AppAudit.device_id == device.id, AppAudit.package_name == app_in.package_name)
             )
         ).scalar_one_or_none()
 
@@ -261,94 +243,46 @@ async def upload_device_app_scan(
     saved_audits.sort(key=lambda a: a.risk_score, reverse=True)
     cost_metrics = compute_cost_metrics(saved_audits)
 
-    payload = {
-        "type": "SCAN_COMPLETED",
-        "device_id": str(device.id),
-        "health_score": health_score,
-        "high_risk_count": len(high_risk_audits),
-        "cost_metrics": cost_metrics,
-        "top_risk_app": serialize_audit(high_risk_audits[0]) if high_risk_audits else None,
-    }
-    await ws_manager.notify_device_guardians_and_admins(db, device.id, payload)
-
-    return {
-        "ok": True,
-        "health_score": health_score,
-        "high_risk_count": len(high_risk_audits),
-        "cost_metrics": cost_metrics,
-        "apps": [serialize_audit(a) for a in saved_audits],
-    }
-
-
-@router.post("/events/report")
-async def report_dynamic_event(
-    req: DynamicEventReportReq,
-    device: ElderDevice = Depends(get_current_device),
-    db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
-    """Reports real-time rogue behavior detected by AccessibilityService (with 6s TTL debounce)."""
-    settings = get_settings()
-    ttl_store = get_ttl_store()
-    allowed = await ttl_store.acquire_event_throttle(
-        str(device.id), req.package_name, req.event_type, settings.event_rate_limit_ttl_seconds
-    )
-    if not allowed:
-        return {"ok": True, "throttled": True, "event": None, "health_score": int(device.health_score)}
-
-    ai_res = await analyze_dynamic_event_pipeline(
-        app_name=req.app_name,
-        package_name=req.package_name,
-        event_type=req.event_type,
-        captured_text=req.captured_text,
-        jump_chain=req.jump_chain,
-    )
-
-    event = SecurityEvent(
-        device_id=device.id,
-        package_name=req.package_name,
-        app_name=req.app_name,
-        event_type=req.event_type,
-        risk_level=ai_res["risk_level"],
-        title=ai_res["title"],
-        captured_text=req.captured_text,
-        jump_chain=req.jump_chain,
-        ai_analysis=ai_res["ai_analysis"],
-        elder_speech=ai_res["elder_speech"],
-        analysis_engine=ai_res["analysis_engine"],
-        handled=False,
-    )
-    db.add(event)
-    await db.flush()
-
-    await aggregate_threat_intelligence_from_event(db, event)
-    health_score = await recalculate_device_health_score(db, device.id)
-
-    ev_dict = serialize_event(event)
-    notify_counts = await ws_manager.notify_device_guardians_and_admins(
+    await ws_manager.notify_device_guardians_and_admins(
         db,
         device.id,
-        payload={"type": "NEW_EVENT", "device_id": str(device.id), "event": ev_dict, "health_score": health_score},
-        admin_payload={
-            "type": "ADMIN_THREAT_UPDATE",
-            "event": {
-                "id": event.id,
-                "package_name": event.package_name,
-                "app_name": event.app_name,
-                "event_type": event.event_type,
-                "risk_level": event.risk_level,
-                "title": event.title,
-                "created_at": event.created_at.isoformat(),
-            },
+        {
+            "type": "SCAN_COMPLETED",
+            "device_id": str(device.id),
+            "health_score": health_score,
+            "high_risk_count": len(high_risk_audits),
+            "cost_metrics": cost_metrics,
+            "top_risk_app": serialize_audit(high_risk_audits[0]) if high_risk_audits else None,
         },
     )
 
-    return {
-        "ok": True,
-        "throttled": False,
-        "event": ev_dict,
-        "health_score": health_score,
-        **notify_counts,
-    }
+    return ok_response(
+        {
+            "health_score": health_score,
+            "high_risk_count": len(high_risk_audits),
+            "cost_metrics": cost_metrics,
+            "apps": [serialize_audit(a) for a in saved_audits],
+        }
+    )
+
+
+@router.post("/telemetry/window")
+async def report_window_telemetry(
+    req: WindowTelemetryReq,
+    device: ElderDevice = Depends(get_current_device),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Thin-client raw foreground window telemetry -> 100% cloud dynamic brain -> returns actionable `directive`."""
+    res = await evaluate_window_telemetry(
+        db=db,
+        device=device,
+        package_name=req.package_name,
+        app_name=req.app_name,
+        class_name=req.class_name,
+        visible_text=req.visible_text,
+        client_jump_chain=req.jump_chain,
+    )
+    return ok_response(res)
 
 
 @router.get("/commands/pending")
@@ -356,6 +290,17 @@ async def get_pending_commands(
     device: ElderDevice = Depends(get_current_device),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    # Auto-expire stale commands older than 24 hours per state machine spec
+    expire_cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    await db.execute(
+        update(RemoteCommand)
+        .where(
+            RemoteCommand.device_id == device.id,
+            RemoteCommand.status.in_(["PENDING", "DELIVERED"]),
+            RemoteCommand.created_at < expire_cutoff,
+        )
+        .values(status="EXPIRED")
+    )
     rows = list(
         (
             await db.execute(
@@ -363,9 +308,11 @@ async def get_pending_commands(
                 .where(RemoteCommand.device_id == device.id, RemoteCommand.status.in_(["PENDING", "DELIVERED"]))
                 .order_by(RemoteCommand.created_at.asc())
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
-    return {"ok": True, "commands": [serialize_command(c) for c in rows]}
+    return ok_response({"items": [serialize_command(c) for c in rows]})
 
 
 @router.post("/commands/{command_id}/ack")
@@ -376,14 +323,12 @@ async def ack_command(
 ) -> dict[str, Any]:
     cmd = await db.get(RemoteCommand, command_id)
     if not cmd or cmd.device_id != device.id:
-        raise HTTPException(status_code=404, detail="指令不存在或不属于当前设备")
+        raise ApiError(404, "RESOURCE_NOT_FOUND", "指令不存在或不属于当前设备")
     cmd.status = "ACKED"
     cmd.acked_at = datetime.now(timezone.utc)
     await db.flush()
 
     await ws_manager.notify_device_guardians_and_admins(
-        db,
-        device.id,
-        {"type": "COMMAND_ACKED", "command_id": cmd.id, "device_id": str(device.id)},
+        db, device.id, {"type": "COMMAND_ACKED", "command_id": cmd.id, "device_id": str(device.id)}
     )
-    return {"ok": True, "command": serialize_command(cmd)}
+    return ok_response({"command": serialize_command(cmd)})

@@ -5,7 +5,7 @@ Uses PostgreSQL JSONB + native UUID in production while maintaining full dialect
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -13,6 +13,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -376,6 +377,36 @@ class MlModelVersion(Base):
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class LlmProvider(Base):
+    """Multi-Provider Encrypted LLM Failover & Quota Pool (16th table)."""
+
+    __tablename__ = "llm_providers"
+    __table_args__ = (
+        CheckConstraint("provider_type IN ('openai_compatible', 'ollama')", name="ck_llm_provider_type"),
+        CheckConstraint("priority >= 1 AND priority <= 100", name="ck_llm_provider_priority"),
+        Index("idx_llm_providers_routing", "is_enabled", "priority"),
+    )
+
+    id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    provider_type: Mapped[str] = mapped_column(String(32), nullable=False, default="openai_compatible")
+    base_url: Mapped[str] = mapped_column(String(255), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    api_key_encrypted: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    priority: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=10)
+    timeout_seconds: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=18)
+    daily_token_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    daily_tokens_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    daily_calls_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    quota_date: Mapped[date] = mapped_column(Date, nullable=False, default=lambda: datetime.now(timezone.utc).date())
+    total_failures: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    cooldown_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    is_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
 
 class LlmCache(Base):

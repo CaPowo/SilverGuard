@@ -1,15 +1,8 @@
 """
-Pluggable TTL Cache & Ephemeral State Store.
+Pluggable TTL Cache, Rate Limiter & Device Window-Transition Store.
 Supports:
-  - RedisTTLStore  (Production Redis 7 via redis.asyncio)
-  - MemoryTTLStore (Zero-dependency Windows local development with strict TTL & atomic NX semantics)
-
-Managed Keyspaces:
-  1. sg:bind_code:{6_digits}              (TTL = 600s, one-time consumption)
-  2. sg:device_bind_code:{device_id}      (TTL = 600s, reverse lookup)
-  3. sg:online:device:{device_id}         (TTL = 45s, heartbeat presence)
-  4. sg:llm_cache:{sha256}                (TTL = 86400s, L1 LLM hot cache)
-  5. sg:rate:event:{device}:{pkg}:{type}  (TTL = 6s, dynamic event debounce)
+  - RedisTTLStore  (Production Redis 7)
+  - MemoryTTLStore (Pure Windows zero-dependency dev with identical TTL/atomic semantics)
 """
 from __future__ import annotations
 
@@ -29,34 +22,32 @@ class BaseTTLStore(ABC):
     backend_name: str = "abstract"
 
     @abstractmethod
-    async def get_str(self, key: str) -> str | None:
+    async def get_str(self, key: str) -> str | None: ...
+
+    @abstractmethod
+    async def set_str(self, key: str, value: str, ttl: int) -> None: ...
+
+    @abstractmethod
+    async def set_nx(self, key: str, value: str, ttl: int) -> bool: ...
+
+    @abstractmethod
+    async def incr_with_ttl(self, key: str, ttl: int) -> tuple[int, int]:
+        """Atomically increments counter; sets TTL on first creation. Returns (new_count, remaining_ttl)."""
         ...
 
     @abstractmethod
-    async def set_str(self, key: str, value: str, ttl: int) -> None:
-        ...
+    async def delete(self, *keys: str) -> int: ...
 
     @abstractmethod
-    async def set_nx(self, key: str, value: str, ttl: int) -> bool:
-        ...
+    async def ttl_remaining(self, key: str) -> int: ...
 
     @abstractmethod
-    async def delete(self, *keys: str) -> int:
-        ...
+    async def ping(self) -> bool: ...
 
     @abstractmethod
-    async def ttl_remaining(self, key: str) -> int:
-        ...
+    async def close(self) -> None: ...
 
-    @abstractmethod
-    async def ping(self) -> bool:
-        ...
-
-    @abstractmethod
-    async def close(self) -> None:
-        ...
-
-    # ---------- Domain Helper Methods ----------
+    # ---------- Domain Helpers ----------
     async def issue_bind_code(
         self,
         device_id: str,
@@ -71,7 +62,6 @@ class BaseTTLStore(ABC):
             if rem > 15:
                 return existing_code, rem
 
-        # Invalidate old code if refreshing
         if existing_code:
             await self.delete(f"sg:bind_code:{existing_code}", rev_key)
 
@@ -82,8 +72,7 @@ class BaseTTLStore(ABC):
         for _ in range(40):
             code = f"{random.randint(100000, 999999)}"
             code_key = f"sg:bind_code:{code}"
-            acquired = await self.set_nx(code_key, payload, ttl_seconds)
-            if acquired:
+            if await self.set_nx(code_key, payload, ttl_seconds):
                 await self.set_str(rev_key, code, ttl_seconds)
                 return code, ttl_seconds
 
@@ -97,7 +86,6 @@ class BaseTTLStore(ABC):
             return None
         data = json.loads(raw)
         device_id = data.get("device_id", "")
-        # One-time atomic consumption: delete forward & reverse keys immediately
         keys_to_del = [code_key]
         if device_id:
             keys_to_del.append(f"sg:device_bind_code:{device_id}")
@@ -122,28 +110,74 @@ class BaseTTLStore(ABC):
     async def acquire_event_throttle(
         self, device_id: str, package_name: str, event_type: str, ttl_seconds: int
     ) -> bool:
-        """Returns True if allowed (not throttled), False if duplicate within cooldown."""
         key = f"sg:rate:event:{device_id}:{package_name}:{event_type}"
         return await self.set_nx(key, "1", ttl_seconds)
 
+    async def check_login_locked(self, username: str, max_attempts: int) -> tuple[bool, int]:
+        key = f"sg:rate:login:{username.lower().strip()}"
+        raw = await self.get_str(key)
+        if raw and int(raw) >= max_attempts:
+            return True, max(1, await self.ttl_remaining(key))
+        return False, 0
+
+    async def record_login_failure(self, username: str, lock_seconds: int) -> tuple[int, int]:
+        return await self.incr_with_ttl(f"sg:rate:login:{username.lower().strip()}", lock_seconds)
+
+    async def clear_login_failures(self, username: str) -> None:
+        await self.delete(f"sg:rate:login:{username.lower().strip()}")
+
+    async def check_and_record_bind_attempt(self, user_id: str, max_per_min: int) -> tuple[bool, int]:
+        """Returns (allowed, retry_after_seconds)."""
+        cnt, rem = await self.incr_with_ttl(f"sg:rate:bind_try:{user_id}", 60)
+        if cnt > max_per_min:
+            return False, max(1, rem)
+        return True, 0
+
+    async def push_window_transition(
+        self,
+        device_id: str,
+        package_name: str,
+        app_name: str,
+        class_name: str,
+        window_seconds: int = 15,
+    ) -> list[dict[str, Any]]:
+        """Maintains a backend sliding window of recent foreground app transitions per elder device."""
+        key = f"sg:win_hist:{device_id}"
+        now = time.time()
+        raw = await self.get_str(key)
+        history: list[dict[str, Any]] = json.loads(raw) if raw else []
+        history = [h for h in history if now - float(h.get("ts", 0)) <= window_seconds]
+
+        if not history or history[-1].get("package_name") != package_name or history[-1].get("class_name") != class_name:
+            history.append(
+                {
+                    "package_name": package_name,
+                    "app_name": app_name or package_name,
+                    "class_name": class_name or "",
+                    "ts": now,
+                }
+            )
+            history = history[-10:]
+
+        await self.set_str(key, json.dumps(history, ensure_ascii=False), window_seconds + 5)
+        return history
+
 
 class MemoryTTLStore(BaseTTLStore):
-    """Coroutine-safe in-memory TTL store for pure Windows dev without Redis server."""
-
     backend_name = "memory"
 
     def __init__(self) -> None:
         self._data: dict[str, tuple[str, float]] = {}
         self._lock = asyncio.Lock()
 
-    def _purge_if_expired(self, key: str) -> None:
+    def _purge(self, key: str) -> None:
         item = self._data.get(key)
         if item is not None and item[1] <= time.monotonic():
             self._data.pop(key, None)
 
     async def get_str(self, key: str) -> str | None:
         async with self._lock:
-            self._purge_if_expired(key)
+            self._purge(key)
             item = self._data.get(key)
             return item[0] if item else None
 
@@ -153,11 +187,24 @@ class MemoryTTLStore(BaseTTLStore):
 
     async def set_nx(self, key: str, value: str, ttl: int) -> bool:
         async with self._lock:
-            self._purge_if_expired(key)
+            self._purge(key)
             if key in self._data:
                 return False
             self._data[key] = (value, time.monotonic() + max(1, ttl))
             return True
+
+    async def incr_with_ttl(self, key: str, ttl: int) -> tuple[int, int]:
+        async with self._lock:
+            self._purge(key)
+            now = time.monotonic()
+            item = self._data.get(key)
+            if item is None:
+                exp = now + max(1, ttl)
+                self._data[key] = ("1", exp)
+                return 1, max(1, ttl)
+            new_val = int(item[0]) + 1
+            self._data[key] = (str(new_val), item[1])
+            return new_val, max(1, int(item[1] - now))
 
     async def delete(self, *keys: str) -> int:
         async with self._lock:
@@ -169,7 +216,7 @@ class MemoryTTLStore(BaseTTLStore):
 
     async def ttl_remaining(self, key: str) -> int:
         async with self._lock:
-            self._purge_if_expired(key)
+            self._purge(key)
             item = self._data.get(key)
             if item is None:
                 return -2
@@ -184,8 +231,6 @@ class MemoryTTLStore(BaseTTLStore):
 
 
 class RedisTTLStore(BaseTTLStore):
-    """Production Redis 7 async TTL store."""
-
     backend_name = "redis"
 
     def __init__(self, redis_url: str) -> None:
@@ -198,8 +243,15 @@ class RedisTTLStore(BaseTTLStore):
         await self._client.setex(key, max(1, ttl), value)
 
     async def set_nx(self, key: str, value: str, ttl: int) -> bool:
-        res = await self._client.set(key, value, ex=max(1, ttl), nx=True)
-        return bool(res)
+        return bool(await self._client.set(key, value, ex=max(1, ttl), nx=True))
+
+    async def incr_with_ttl(self, key: str, ttl: int) -> tuple[int, int]:
+        val = int(await self._client.incr(key))
+        if val == 1:
+            await self._client.expire(key, max(1, ttl))
+            return val, max(1, ttl)
+        rem = int(await self._client.ttl(key))
+        return val, max(1, rem)
 
     async def delete(self, *keys: str) -> int:
         if not keys:
@@ -226,10 +278,7 @@ def init_ttl_store(force_backend: str | None = None) -> BaseTTLStore:
     global _ttl_store
     settings = get_settings()
     mode = (force_backend or settings.cache_backend).lower().strip()
-    if mode == "redis":
-        _ttl_store = RedisTTLStore(settings.redis_url)
-    else:
-        _ttl_store = MemoryTTLStore()
+    _ttl_store = RedisTTLStore(settings.redis_url) if mode == "redis" else MemoryTTLStore()
     return _ttl_store
 
 

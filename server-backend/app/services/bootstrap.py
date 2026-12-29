@@ -1,10 +1,5 @@
 """
-Idempotent Startup Bootstrapper:
-  1. Ensures default Community exists (`DEMO_001`)
-  2. Ensures initial Global Admin user exists (only if no ADMIN exists yet)
-  3. Loads runtime policy from `system_configs`
-  4. Seeds 60 balanced app profiles into `app_feature_samples` (if empty)
-  5. Ensures baseline `rule_tree` record exists in `ml_model_versions` & loads active scorer
+Idempotent Startup Bootstrapper (16-Table PostgreSQL 18 + Dynamic Policy + Seed ML Corpus).
 """
 from __future__ import annotations
 
@@ -16,15 +11,16 @@ from app.core.security import hash_password
 from app.ml.registry import model_registry
 from app.ml.seed_corpus import SEED_APP_SAMPLES
 from app.models.entities import AppFeatureSample, Community, MlModelVersion, User
-from app.services.detection_pipeline import load_runtime_policy_from_db
+from app.services.policy_store import load_policy_from_db
 
 
 async def run_startup_bootstrap(db: AsyncSession) -> None:
     settings = get_settings()
 
     # 1. Default Community
-    res = await db.execute(select(Community).where(Community.code == settings.default_community_code))
-    community = res.scalar_one_or_none()
+    community = (
+        await db.execute(select(Community).where(Community.code == settings.default_community_code))
+    ).scalar_one_or_none()
     if not community:
         community = Community(
             code=settings.default_community_code,
@@ -35,7 +31,7 @@ async def run_startup_bootstrap(db: AsyncSession) -> None:
         db.add(community)
         await db.flush()
 
-    # 2. Seed initial Global Admin if no ADMIN account exists
+    # 2. Seed initial Global Admin only if zero ADMIN accounts exist
     admin_count = int((await db.execute(select(func.count(User.id)).where(User.role == "ADMIN"))).scalar() or 0)
     if admin_count == 0:
         existing_u = (
@@ -54,8 +50,8 @@ async def run_startup_bootstrap(db: AsyncSession) -> None:
             )
             await db.flush()
 
-    # 3. Load dynamic threshold/LLM policy
-    await load_runtime_policy_from_db(db)
+    # 3. Load / seed dynamic runtime business policy (`system_configs`)
+    await load_policy_from_db(db)
 
     # 4. Seed 60 balanced elder-security feature samples if feature library is empty
     sample_count = int((await db.execute(select(func.count(AppFeatureSample.id)))).scalar() or 0)

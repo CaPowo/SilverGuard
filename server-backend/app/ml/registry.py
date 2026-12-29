@@ -304,5 +304,73 @@ class ModelRegistry:
             await db.flush()
         return target
 
+    async def predict_preview_all_models(
+        self,
+        db: AsyncSession,
+        app_name: str,
+        package_name: str,
+        permissions: list[str],
+        behaviors: list[str],
+        is_sideloaded: bool,
+    ) -> dict[str, Any]:
+        """Runs the latest registered model of EACH algorithm (rule_tree / LR / RF / GBDT / MLP) side-by-side."""
+        feat_dict = extract_feature_dict(app_name, package_name, permissions, behaviors, is_sideloaded)
+        rows = list((await db.execute(select(MlModelVersion).order_by(MlModelVersion.id.desc()))).scalars().all())
+
+        latest_by_algo: dict[str, MlModelVersion] = {}
+        for r in rows:
+            if r.algorithm not in latest_by_algo:
+                latest_by_algo[r.algorithm] = r
+
+        comparisons: list[dict[str, Any]] = []
+
+        # Always include rule_tree baseline
+        rt = RuleTreeScorer(model_version=latest_by_algo["rule_tree"].version if "rule_tree" in latest_by_algo else "rule-tree-v1")
+        rt_pred = rt.predict(app_name, package_name, feat_dict)
+        comparisons.append(
+            {
+                "algorithm": rt_pred.algorithm,
+                "model_version": rt_pred.model_version,
+                "is_active": self._active_scorer.algorithm == "rule_tree",
+                "score": rt_pred.score,
+                "probability": rt_pred.probability,
+                "explanations": rt_pred.explanations,
+            }
+        )
+
+        for algo in SUPPORTED_TRAINABLE_ALGORITHMS:
+            rec = latest_by_algo.get(algo)
+            if not rec or not rec.artifact_path or not os.path.exists(rec.artifact_path):
+                continue
+            try:
+                est = joblib.load(rec.artifact_path)
+                scorer = SklearnRiskScorer(
+                    algorithm=rec.algorithm,
+                    model_version=rec.version,
+                    estimator=est,
+                    feature_importances=rec.feature_importances or {},
+                )
+                pred = scorer.predict(app_name, package_name, feat_dict)
+                comparisons.append(
+                    {
+                        "algorithm": pred.algorithm,
+                        "model_version": pred.model_version,
+                        "is_active": bool(rec.is_active),
+                        "score": pred.score,
+                        "probability": pred.probability,
+                        "explanations": pred.explanations,
+                    }
+                )
+            except Exception:
+                continue
+
+        return {
+            "app_name": app_name,
+            "package_name": package_name,
+            "feature_vector": feat_dict,
+            "active_algorithm": self._active_scorer.algorithm,
+            "comparisons": comparisons,
+        }
+
 
 model_registry = ModelRegistry()

@@ -1,8 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    SilverGuard Windows PostgreSQL 18 一键建库、创建最小权限业务口令并执行 Alembic 15 表迁移。
-.USAGE
-    powershell -ExecutionPolicy Bypass -File .\scripts\init_pg.ps1
+    SilverGuard Windows PostgreSQL 18 一键建库、创建最小权限业务口令与加密主密钥并执行 Alembic 16 表迁移。
 #>
 param(
     [string]$PgBin = "D:\PostgreSQL18\bin",
@@ -26,8 +24,6 @@ if (-not $env:PGPASSWORD) {
     [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
 }
 
-# 生成强随机口令给业务用户与 JWT
-Add-Type -AssemblyName System.Web
 $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 function New-RandomHex([int]$Bytes) {
     $buf = New-Object byte[] $Bytes
@@ -36,6 +32,7 @@ function New-RandomHex([int]$Bytes) {
 }
 $AppPass = "SG_" + (New-RandomHex 12)
 $JwtSecret = New-RandomHex 32
+$MasterKey = New-RandomHex 32
 $AdminPass = "Admin_" + (New-RandomHex 6)
 
 Write-Host "[1/4] 创建或更新业务数据库角色 $AppRole ..." -ForegroundColor Cyan
@@ -61,26 +58,19 @@ if ($exists -ne "1") {
 
 $BackendRoot = Split-Path -Parent $PSScriptRoot
 $EnvFile = Join-Path $BackendRoot ".env"
-Write-Host "[3/4] 写入本地隔离配置 $EnvFile (已加入 .gitignore，绝不会入库) ..." -ForegroundColor Cyan
+Write-Host "[3/4] 写入本地基础设施 .env (仅含连接串与主密钥，业务策略/LLM 池全在 PG 中动态管理) ..." -ForegroundColor Cyan
 @"
 APP_ENV=development
 APP_HOST=0.0.0.0
 APP_PORT=8000
+CORS_ORIGINS=*
 DATABASE_URL=postgresql+asyncpg://${AppRole}:${AppPass}@${PgHost}:${PgPort}/${DbName}
 CACHE_BACKEND=memory
 REDIS_URL=redis://127.0.0.1:6379/0
 JWT_SECRET=${JwtSecret}
+APP_MASTER_KEY=${MasterKey}
 JWT_ACCESS_EXPIRE_MINUTES=120
 JWT_REFRESH_EXPIRE_DAYS=14
-BIND_CODE_TTL_SECONDS=600
-DEVICE_HEARTBEAT_TTL_SECONDS=45
-EVENT_RATE_LIMIT_TTL_SECONDS=6
-LLM_CACHE_TTL_SECONDS=86400
-ML_THRESHOLD_LOW=35
-ML_THRESHOLD_HIGH=85
-LLM_API_KEY=
-LLM_BASE_URL=https://api.deepseek.com/v1
-LLM_MODEL=deepseek-chat
 ADMIN_INIT_USERNAME=admin
 ADMIN_INIT_PASSWORD=${AdminPass}
 ADMIN_INIT_DISPLAY_NAME=社区反诈全局管理员
@@ -88,7 +78,7 @@ DEFAULT_COMMUNITY_CODE=DEMO_001
 DEFAULT_COMMUNITY_NAME=示范社区
 "@ | Set-Content -Path $EnvFile -Encoding UTF8
 
-Write-Host "[4/4] 执行 Alembic 15 表结构迁移 (uv run alembic upgrade head) ..." -ForegroundColor Cyan
+Write-Host "[4/4] 执行 Alembic 16 表结构迁移 (uv run alembic upgrade head) ..." -ForegroundColor Cyan
 Push-Location $BackendRoot
 try {
     uv run alembic upgrade head
@@ -98,8 +88,8 @@ try {
 
 Write-Host ""
 Write-Host "=====================================================" -ForegroundColor Green
-Write-Host "  PostgreSQL 18 建库与 15 表迁移完成！" -ForegroundColor Green
+Write-Host "  PostgreSQL 18 建库与 16 表迁移完成！" -ForegroundColor Green
 Write-Host "  数据库: $DbName | 业务账号: $AppRole" -ForegroundColor Green
 Write-Host "  初始全局管理员账号: admin | 初始口令: $AdminPass" -ForegroundColor Yellow
-Write-Host "  所有口令均已保存在本地 .env 中（未进入 Git）" -ForegroundColor Green
+Write-Host "  多平台 LLM 供应商与双阈值请在后台 /api/v1/admin 动态配置" -ForegroundColor Green
 Write-Host "=====================================================" -ForegroundColor Green

@@ -1,8 +1,6 @@
-"""Elder Device Registration, Bind Code, Static Scan, Dynamic Events & Commands Schemas."""
+"""Elder Thin-Client Device & Telemetry Schemas (v1)."""
 from __future__ import annotations
 
-import uuid
-from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -41,84 +39,14 @@ class AppScanReq(BaseModel):
     apps: list[ScannedAppIn] = Field(..., min_length=1)
 
 
-class DynamicEventReportReq(BaseModel):
+class WindowTelemetryReq(BaseModel):
+    """Pure thin-client raw window telemetry — phone makes ZERO risk decisions."""
+
     package_name: str = Field(..., min_length=1, max_length=255)
-    app_name: str = Field(..., min_length=1, max_length=128)
-    event_type: str = Field(..., pattern="^(AD_POPUP|ILLEGAL_JUMP|SETTINGS_HIJACK|BLOCKED_LAUNCH)$")
-    captured_text: str = ""
-    jump_chain: str = ""
-
-
-class DeviceOut(BaseModel):
-    id: uuid.UUID
-    elder_name: str
-    device_model: str
-    os_version: str
-    community_id: int | None = None
-    guard_enabled: bool
-    health_score: int
-    last_seen_at: datetime
-    online: bool = False
-
-
-class AppAuditOut(BaseModel):
-    id: int
-    device_id: uuid.UUID
-    package_name: str
-    app_name: str
-    version_name: str
-    installer_source: str
-    is_sideloaded: bool
-    permissions: list[str]
-    high_risk_perms: list[str]
-    sensitive_behaviors: list[str]
-    blacklist_hit: bool
-    ml_score: int
-    ml_algorithm: str
-    ml_model_version: str
-    feature_explanations: list[str]
-    llm_triggered: bool
-    cache_hit: bool
-    risk_score: int
-    risk_level: str
-    analysis_engine: str
-    summary: str
-    mismatch_reason: str
-    elder_speech: str
-    child_advice: str
-    control_status: str
-    updated_at: datetime
-
-
-class SecurityEventOut(BaseModel):
-    id: int
-    device_id: uuid.UUID
-    package_name: str
-    app_name: str
-    event_type: str
-    risk_level: str
-    title: str
-    captured_text: str
-    jump_chain: str
-    ai_analysis: str
-    elder_speech: str
-    analysis_engine: str
-    handled: bool
-    handled_at: datetime | None = None
-    created_at: datetime
-
-
-class RemoteCommandOut(BaseModel):
-    id: int
-    device_id: uuid.UUID
-    sender_user_id: uuid.UUID | None = None
-    command_type: str
-    target_package: str
-    target_app_name: str
-    message: str
-    status: str
-    created_at: datetime
-    acked_at: datetime | None = None
+    app_name: str = Field(default="", max_length=128)
+    class_name: str = Field(default="", max_length=255)
+    visible_text: str = Field(default="", max_length=1500)
+    jump_chain: str = Field(default="", max_length=500)
 
 
 def serialize_device(dev: Any, online: bool = False) -> dict[str, Any]:

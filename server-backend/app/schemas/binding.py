@@ -1,4 +1,4 @@
-"""Child/Guardian Binding & Remote Command Schemas."""
+"""Guardian Binding & Remote Command Schemas (v1)."""
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
@@ -7,6 +7,10 @@ from pydantic import BaseModel, Field
 class BindDeviceReq(BaseModel):
     bind_code: str = Field(..., min_length=6, max_length=6, pattern="^[0-9]{6}$")
     relation_label: str = Field(default="长辈手机", min_length=1, max_length=64)
+
+
+class UpdateBindingReq(BaseModel):
+    relation_label: str = Field(..., min_length=1, max_length=64)
 
 
 class RemoteCommandDispatchReq(BaseModel):
