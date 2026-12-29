@@ -76,6 +76,7 @@
 | `command_type` | `VOICE_WARN` \| `BLOCK_APP` \| `TRUST_APP` \| `TRIGGER_SCAN` |
 | `command_status` | `PENDING` \| `DELIVERED` \| `ACKED` \| `EXPIRED` |
 | `community_verdict` | `OBSERVING` \| `CONFIRMED_ROGUE` \| `FALSE_POSITIVE` |
+| `directive_action` | `NOOP` \| `SHOW_WARNING_OVERLAY` \| `FORCE_HOME_AND_WARN` \| `SHOW_FAMILY_MESSAGE` \| `TRIGGER_APP_SCAN` |
 | `ml_algorithm` | `rule_tree` \| `logistic_regression` \| `random_forest` \| `gbdt` \| `mlp` |
 | `sample_source` | `SEED_CORPUS` \| `LLM_VERIFIED` \| `ADMIN_CONFIRMED` \| `USER_FEEDBACK` |
 
@@ -254,37 +255,28 @@
 }
 ```
 
-### 3.5 `POST /api/v1/elder/events/report`
-- **Input JSON**:
-  - `package_name` (`string`, 必填)
-  - `app_name` (`string`, 必填)
-  - `event_type` (`AD_POPUP | ILLEGAL_JUMP | SETTINGS_HIJACK | BLOCKED_LAUNCH`, 必填)
-  - `captured_text` (`string`, 可选, 最多 1000 字符)
-  - `jump_chain` (`string`, 可选, 最多 500 字符)
-- **Output `200 data`**:
+### 3.5 `POST /api/v1/elder/telemetry/window`（纯瘦端窗口遥测上报 → 后端动态大脑统一研判并返回动作指令）
+- **Input JSON**（手机端不做任何风险判断，仅上报原始窗口数据）：
+  - `package_name` (`string`, 必填, 当前前台包名)
+  - `app_name` (`string`, 可选, 应用显示名)
+  - `class_name` (`string`, 可选, 窗口/Activity 类名)
+  - `visible_text` (`string`, 可选, 最多 1500 字符, 无障碍节点提取的原始文本)
+  - `jump_chain` (`string`, 可选, 最多 500 字符, 端侧附带的近期包名切换链；后端同时维护服务端 10s 滑动跳转窗口)
+- **Output `200 data`**：
 ```json
 {
   "throttled": false,
+  "detected_event_type": "SETTINGS_HIJACK",
   "health_score": 66,
-  "guardian_notified": 1,
-  "admin_notified": 1,
-  "event": {
-    "id": 12,
-    "device_id": "uuid",
-    "package_name": "edu.hdu.demo.freeeggs",
-    "app_name": "免费领鸡蛋",
-    "event_type": "SETTINGS_HIJACK",
+  "directive": {
+    "action": "FORCE_HOME_AND_WARN",
     "risk_level": "CRITICAL",
     "title": "拦截设置劫持诱导：免费领鸡蛋 引导进入系统敏感设置",
-    "captured_text": "请开启无障碍权限以领取30枚土鸡蛋",
-    "jump_chain": "edu.hdu.demo.freeeggs -> com.android.settings",
-    "ai_analysis": "...",
-    "elder_speech": "...",
-    "analysis_engine": "rule-tree+llm:deepseek-chat",
-    "handled": false,
-    "handled_at": null,
-    "created_at": "2026-12-29T08:06:00+00:00"
-  }
+    "message": "检测到免费领鸡蛋正在诱骗开启无障碍或未知来源安装权限，已为您强制阻断。",
+    "elder_speech": "危险！免费领鸡蛋正在诱骗您修改手机重要设置，千万不要点开启，守护盾已帮您返回安全桌面！",
+    "event_id": 12
+  },
+  "event": { /* SecurityEventOut | null (当 action == NOOP 或 throttled 时为 null) */ }
 }
 ```
 
@@ -436,7 +428,8 @@
 ## 六、 WebSocket 认证与隔离推送协议
 
 - **长辈端**：`ws://<host>/ws/v1/device/{device_id}?device_token=<token>`
-  - 下行：`REMOTE_COMMAND`、`PONG`；上行：`"ping"`
+  - 上行：`"ping"`、或实时窗口遥测 JSON `{"type":"TELEMETRY_WINDOW","package_name":"...","app_name":"...","class_name":"...","visible_text":"...","jump_chain":"..."}`
+  - 下行：`DIRECTIVE`（后端动态大脑裁决的即时动作指令）、`REMOTE_COMMAND`（子女远程劝阻/拉黑/体检指令）、`PONG`
 - **普通子女 / 全局管理员**：`ws://<host>/ws/v1/user?token=<access_token>`
   - `USER` 下行（仅本人绑定设备）：`STATUS_UPDATE`、`SCAN_COMPLETED`、`NEW_EVENT`、`COMMAND_ACKED`、`PONG`
   - `ADMIN` 下行（全局社区情报频道）：`ADMIN_THREAT_UPDATE`、`STATUS_UPDATE`、`SCAN_COMPLETED`、`PONG`
