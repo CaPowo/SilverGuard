@@ -19,11 +19,11 @@ SilverGuard/
 │   ├── 05-数据库设计与服务器部署方案.md
 │   ├── 06-UI交互设计规范与靶机测试方案.md
 │   └── 07-开发里程碑与期末交付清单.md
-├── server-backend/               # [分支 feat/server-backend] FastAPI + PostgreSQL 16 + Redis 7 + 两阶段引擎
+├── server-backend/               # [分支 feat/server-backend] FastAPI + PostgreSQL 18 (15表) + TTL缓存层 + 5算法可插拔ML/LLM引擎
 ├── server-frontend/              # [分支 feat/server-frontend] Vue 3 + Vite + ECharts（普通用户端 + 全局管理员情报大屏）
 ├── android-app/                  # [分支 feat/android-app] 《银龄守护盾》Android 主应用（长辈端 / 子女多设备登录端）
 ├── mock-rogue-app/               # [分支 feat/mock-rogue-app] 《天天免费领鸡蛋》演示靶机 App
-└── deploy/                       # Docker Compose（PostgreSQL + Redis + Backend + Frontend/Nginx）部署编排
+└── deploy/                       # [可选服务器上线编排] Nginx 反向代理 / Linux 服务部署脚本
 ```
 
 ---
@@ -35,7 +35,7 @@ SilverGuard/
 | 分支名 | 基线来源 | 职责与允许修改范围 | 合并门槛 |
 | :--- | :--- | :--- | :--- |
 | `main` | 初始提交 | 稳定主干与文档权威基线；**禁止直接向 `main` 提交未验收业务代码** | 仅通过验收后的 `--no-ff` Merge 合入 |
-| `feat/server-backend` | `main` | 仅修改 `server-backend/` 与 `deploy/docker-compose.yml`（后端/PG/Redis 部分） | 通过 Alembic 迁移、RBAC 鉴权、Redis TTL 及特征树/LLM 自动化测试 |
+| `feat/server-backend` | `main` | 仅修改 `server-backend/`（纯 Windows `uv` + 原生 PostgreSQL 18 运行，支持配置切换 Redis 7） | 通过 Alembic 15 表迁移、RBAC 隔离、TTL 绑定码、5 算法 ML 训练切换与全量 `pytest` 测试 |
 | `feat/server-frontend` | `main` | 仅修改 `server-frontend/` 与 `deploy/nginx*` | 通过 `npm run build` 且完成普通用户视图与全局管理员情报大屏联调 |
 | `feat/android-app` | `main` | 仅修改 `android-app/` | 通过 Gradle 编译、双角色认证/绑定/无障碍拦截与模拟器端到端验收 |
 | `feat/mock-rogue-app` | `main` | 仅修改 `mock-rogue-app/` | 通过 APK 编译安装及 3 项动态流氓行为触发验证 |
@@ -63,7 +63,7 @@ SilverGuard/
   - `app/core/`: 配置（`config.py`）、JWT/Refresh/bcrypt/DeviceToken 鉴权依赖（`security.py`）、PostgreSQL 连接池（`db.py`）、TTL 缓存抽象与 Redis/Memory 双实现（`ttl_store.py`）、统一异常处理与请求链路日志（`exceptions.py`）
   - `app/models/`: SQLAlchemy 2.0 ORM 模型（严格对应 `docs/05` 的 15 张表）
   - `app/schemas/`: Pydantic v2 请求/响应契约模型
-  - `app/ml/`: 28 维特征工程（`features.py`）、5 种可插拔评分器策略（`scorers.py`）、样本库训练/交叉验证/热切换注册中心（`trainer.py`）、内置适老种子语料（`seed_corpus.py`）
+  - `app/ml/`: 28 维特征工程（`features.py`）、5 种可插拔评分器策略（`scorers.py`）、专属样本库训练/交叉验证/模型注册与热切换中心（`registry.py`）、60 条适老种子语料（`seed_corpus.py`）
   - `app/services/`: 双阈值混合检测与 LLM 二次确认（`detection_pipeline.py`）、威胁情报聚合（`intelligence.py`）、权限路由 WebSocket（`ws_manager.py`）、启动种子初始化（`bootstrap.py`）
   - `app/api/`: 分角色路由（`health.py`、`auth.py`、`devices.py`、`bindings.py`、`admin.py`、`ml.py`、`ws.py`）
   - `alembic/`: PostgreSQL 15 表版本化迁移脚本
@@ -71,7 +71,7 @@ SilverGuard/
   1. 密码必须采用 `bcrypt` 加盐哈希入库；设备凭证 `device_token` 入库必须存 SHA-256 哈希；
   2. 所有普通用户接口必须通过 `require_device_access(current_user, device_id)` 校验 `device_bindings` 有效绑定记录，否则强制返回 `403 Forbidden`；
   3. 所有 `/api/admin/*` 接口必须通过 `require_admin(current_user)` 校验 `role == 'ADMIN'`，普通用户访问一律 `403 Forbidden`；
-  4. 6 位亲情绑定码严格存 Redis 并强制设置 `TTL = 600s`（10 分钟过期），成功绑定后立即消费删除。
+  4. 6 位亲情绑定码严格存 TTL 缓存层（生产 Redis 7 / 纯 Windows 内存 TTL）并强制设置 `TTL = 600s`（10 分钟过期），成功绑定后立即消费删除。
 
 ### 3.2 服务器 Web 前端（`server-frontend/`）
 - **核心技术栈**：Vue 3（`<script setup>` + TypeScript）+ Vue Router + Pinia + Vite + Tailwind CSS + ECharts。
@@ -90,4 +90,4 @@ SilverGuard/
 
 1. **零密钥入库**：`JWT_SECRET`、`DATABASE_URL`、`REDIS_URL`、`LLM_API_KEY`、初始管理员密码等敏感项严禁硬编码或提交至 GitHub，统一由 `.env` 管理（仓库仅提交 `.env.example`）。
 2. **靶机无害承诺**：`mock-rogue-app` 仅声明演示权限并触发本地弹窗/跳转模拟，绝不采集或上传任何真实个人敏感数据。
-3. **纯净源码打包**：最终提交课程平台的 `<学号>+<姓名>.zip` 严格排除 `.gradle/`、`build/`、`node_modules/`、`dist/`、`__pycache__/`、`.jar`、`.so`、`.env`、`.git/`。
+3. **纯净源码打包**：最终提交课程平台的 `<学号>+<姓名>.zip` 严格排除 `.gradle/`、`build/`、`node_modules/`、`dist/`、`.venv/`、`server-backend/artifacts/`、`__pycache__/`、`.jar`、`.so`、`*.joblib`、`*.db`、`.env`、`.git/`。

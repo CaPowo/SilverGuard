@@ -1,7 +1,7 @@
 # 02 · 系统架构与产品需求规格书（PRD）
 
 > **产品名称**：银龄守护盾（SilverGuard）  
-> **版本**：v2.0（社区可扩展架构：PostgreSQL 16 + Redis 7 + 多用户 RBAC + 全局情报总览）
+> **版本**：v3.0（社区可扩展架构：PostgreSQL 18 · 15 表 + 可插拔 TTL 缓存层 + 28 维专属特征库与 5 算法 ML 飞轮 + 多用户 RBAC + 全局情报总览）
 
 ---
 
@@ -29,32 +29,33 @@ flowchart TB
         AccSvc --> ElderApp
     end
 
-    subgraph ServerSide["2. 云端服务器 (Docker Compose / Nginx)"]
-        Nginx["Nginx 反向代理 (:80 / :443)\n静态托管 Web + 代理 /api 与 /ws"]
-        WebFE["2b. Web 前端 (Vue 3 + ECharts)\n• 普通用户: 我的家庭守护台\n• 全局管理员: 社区反诈情报总览大屏"]
+    subgraph ServerSide["2. 云端/本地服务器 (Windows 原生 uv 或 Linux Nginx)"]
+        Nginx["API / Web 入口\n静态托管 Web + 代理 /api 与 /ws"]
+        WebFE["2b. Web 前端 (Vue 3 + ECharts)\n• 普通用户: 我的家庭守护台\n• 全局管理员: 社区反诈情报大屏 & ML 模型台"]
 
-        subgraph Backend["2a. 后端服务 (FastAPI Async)"]
-            Auth["RBAC 鉴权中间件\nJWT (USER/ADMIN) + DeviceToken"]
-            REST["REST API 路由群\nauth / devices / bindings / admin"]
-            Tree["阶段一: 4子树决策特征树 (0 Token)"]
-            Gate{"阈值闸门\ntree_score >= 45?"}
-            LLM["阶段二: LLM 语义二次确认\nDeepSeek/OpenAI + 语义兜底"]
-            Intel["社区威胁情报实时聚合器"]
+        subgraph Backend["2a. 后端服务 (FastAPI Async · uv)"]
+            Auth["RBAC 鉴权中间件\nJWT/Refresh (USER/ADMIN) + DeviceToken"]
+            REST["REST API 路由群\nauth / devices / bindings / admin / ml"]
+            ML["阶段一: 28维特征提取 + 可插拔5算法ML\n(rule_tree / LR / RF / GBDT / MLP)"]
+            Gate{"三区间双阈值闸门\nT_low=35 / T_high=85"}
+            LLM["阶段二: LLM 语义二次确认\nDeepSeek/OpenAI + 语义兜底 + 样本回流"]
+            Intel["社区威胁情报与专属样本库飞轮"]
             WSHub["WebSocket 权限路由推送中枢\n仅推给对应绑定用户 & 全局管理员"]
             Auth --> REST
-            REST --> Tree --> Gate
-            Gate -->|"是"| LLM
+            REST --> ML --> Gate
+            Gate -->|"灰区/首次高危"| LLM
+            LLM --> Intel
             REST --> Intel
             REST --> WSHub
         end
 
-        Redis[("Redis 7\n• 绑定码 TTL 600s (用完即焚)\n• 在线心跳 TTL 45s\n• L1 LLM 热缓存\n• 动态事件防抖限流")]
-        PG[("PostgreSQL 16\n8张核心表 + JSONB 索引\nusers / elder_devices / device_bindings\napp_audits / security_events / remote_commands\nthreat_intelligence / llm_cache")]
+        TTL[("可插拔 TTL 缓存层\n(生产 Redis 7 / Windows MemoryTTLStore)\n• 绑定码 TTL 600s (用完即焚)\n• 在线心跳 TTL 45s\n• L1 LLM 热缓存 / 6s 事件防抖")]
+        PG[("PostgreSQL 18\n15 张核心表 + JSONB 索引\n域A: communities / users / user_sessions / admin_audit_logs\n域B: elder_devices / device_bindings / device_binding_logs\n域C: app_audits / security_events / remote_commands\n域D: threat_intelligence / app_feature_samples / ml_model_versions / llm_cache / system_configs")]
 
         Nginx --> WebFE
         Nginx --> Auth
         Nginx --> WSHub
-        Backend <--> Redis
+        Backend <--> TTL
         Backend <--> PG
     end
 
@@ -101,9 +102,9 @@ flowchart TB
 | 编号 | 模块 | 详细需求描述 | 优先级 |
 | :--- | :--- | :--- | :--- |
 | B-00 | 多用户认证与 RBAC | 实现 JWT 登录注册（`USER`/`ADMIN`）、内置种子管理员账号初始化、设备 `device_token` 认证、设备归属行级鉴权依赖。 | P0 |
-| B-01 | Redis 绑定码与在线态 | 生成 6 位绑定码写入 Redis（`TTL=600s`），支持倒计时查询、一次性原子绑定落库 `device_bindings` 并立即删除 Redis 键；心跳写入 Redis（`TTL=45s`）减轻 PG 写入压力。 | P0 |
-| B-02 | 两阶段混合检测引擎 | 4 子树决策特征树（0 Token）+ 阈值闸门（默认 45）+ L1 Redis / L2 PG 缓存 + 真实 LLM API / 语义兜底引擎。 | P0 |
-| B-03 | 动态事件防抖与推送 | Redis `6s` 防抖限流 → 丰富 AI 研判写入 PG `security_events` → WebSocket 精准推送给**绑定了该设备的在线子女**及**在线全局管理员**。 | P0 |
+| B-01 | TTL 绑定码与在线态 | 生成 6 位绑定码写入 TTL 缓存层（生产 Redis 7 / 本地 MemoryTTLStore，`TTL=600s`），支持倒计时查询、一次性原子绑定落库 `device_bindings` 并写审计表 `device_binding_logs`；心跳写入 `TTL=45s` 减轻 PG 压力。 | P0 |
+| B-02 | 两阶段混合检测与 ML 飞轮 | 28 维特征提取 + 5 算法可插拔阶段一模型（`rule_tree / LR / RF / GBDT / MLP`）+ 三区间双阈值（`T_low=35 / T_high=85`）+ L1/L2 双级缓存 + 真实 LLM / 语义兜底 + 专属样本库 `app_feature_samples` 自动回流与一键重训热切换。 | P0 |
+| B-03 | 动态事件防抖与推送 | TTL Store `6s` 防抖限流 → 丰富 AI 研判写入 PG `security_events` → WebSocket 精准推送给**绑定了该设备的在线子女**及**在线全局管理员**。 | P0 |
 | B-04 | 全局威胁情报聚合 | 每次高危应用扫描或动态事件触发时，实时增量聚合更新 PG `threat_intelligence` 表，支撑管理员社区反诈态势大屏与流氓软件定性。 | P0 |
 | B-05 | 远程指令可靠投递 | 校验发送者对目标设备的控制权 → 落库 `remote_commands` → WebSocket 推送长辈端 + pending 拉取 + ACK 回执并回推发送者。 | P0 |
 
