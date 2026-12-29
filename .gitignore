@@ -1,0 +1,64 @@
+# ==========================================
+# SilverGuard Unified .gitignore
+# ==========================================
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.jks
+*.keystore
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+
+# Android / Gradle
+local.properties
+.gradle/
+**/build/
+**/captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+.cxx/
+.externalNativeBuild/
+
+# Python / FastAPI Backend
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+*.db
+*.db-journal
+*.sqlite3
+.pytest_cache/
+.mypy_cache/
+
+# Node / Web Frontend
+node_modules/
+dist/
+dist-ssr/
+.vite/
+*.local
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# Logs & temporary artifacts
+*.log
+logs/
+tmp/
+temp/

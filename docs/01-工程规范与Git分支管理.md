@@ -1,0 +1,92 @@
+# 01 · 工程规范与 Git 分支管理规范
+
+> **适用范围**：`SilverGuard` 仓库全部子系统（手机端主 App、服务器后端、服务器 Web 前端、演示靶机 App、数据库与部署配置）。  
+> **核心原则**：文档先行、ER 与接口契约驱动、分支隔离、严格 RBAC 权限隔离、零密钥入库、可平滑扩展至社区级真实部署。
+
+---
+
+## 一、 仓库整体目录规范
+
+```text
+SilverGuard/
+├── README.md                     # 项目总览与文档索引
+├── .gitignore                    # 全局忽略规则（Android / Python / Node / 密钥）
+├── docs/                         # 全局工程规范、架构、算法、API 契约、ER 与部署文档
+│   ├── 01-工程规范与Git分支管理.md
+│   ├── 02-系统架构与产品需求规格书(PRD).md
+│   ├── 03-两阶段混合检测算法设计(特征树+LLM).md
+│   ├── 04-前后端与移动端API及WebSocket接口契约.md
+│   ├── 05-数据库设计与服务器部署方案.md
+│   ├── 06-UI交互设计规范与靶机测试方案.md
+│   └── 07-开发里程碑与期末交付清单.md
+├── server-backend/               # [分支 feat/server-backend] FastAPI + PostgreSQL 16 + Redis 7 + 两阶段引擎
+├── server-frontend/              # [分支 feat/server-frontend] Vue 3 + Vite + ECharts（普通用户端 + 全局管理员情报大屏）
+├── android-app/                  # [分支 feat/android-app] 《银龄守护盾》Android 主应用（长辈端 / 子女多设备登录端）
+├── mock-rogue-app/               # [分支 feat/mock-rogue-app] 《天天免费领鸡蛋》演示靶机 App
+└── deploy/                       # Docker Compose（PostgreSQL + Redis + Backend + Frontend/Nginx）部署编排
+```
+
+---
+
+## 二、 Git 分支治理策略
+
+### 2.1 分支清单与职责边界
+
+| 分支名 | 基线来源 | 职责与允许修改范围 | 合并门槛 |
+| :--- | :--- | :--- | :--- |
+| `main` | 初始提交 | 稳定主干与文档权威基线；**禁止直接向 `main` 提交未验收业务代码** | 仅通过验收后的 `--no-ff` Merge 合入 |
+| `feat/server-backend` | `main` | 仅修改 `server-backend/` 与 `deploy/docker-compose.yml`（后端/PG/Redis 部分） | 通过 Alembic 迁移、RBAC 鉴权、Redis TTL 及特征树/LLM 自动化测试 |
+| `feat/server-frontend` | `main` | 仅修改 `server-frontend/` 与 `deploy/nginx*` | 通过 `npm run build` 且完成普通用户视图与全局管理员情报大屏联调 |
+| `feat/android-app` | `main` | 仅修改 `android-app/` | 通过 Gradle 编译、双角色认证/绑定/无障碍拦截与模拟器端到端验收 |
+| `feat/mock-rogue-app` | `main` | 仅修改 `mock-rogue-app/` | 通过 APK 编译安装及 3 项动态流氓行为触发验证 |
+
+> **契约变更纪律**：
+> - 凡涉及数据表字段、Redis Key 或 REST/WS 契约变更，必须先修订 `docs/04` 与 `docs/05` 并合入/同步各分支，严禁前后端与移动端各自私改字段。
+
+### 2.2 Git Commit 提交规范（Conventional Commits）
+
+统一遵循 `<type>(<scope>): <subject>`：
+- `docs(spec)`: 架构、ER、API 契约与规范文档变更
+- `feat(backend|frontend|android|mock)`: 新功能实现
+- `fix(...)`: 缺陷修复与兼容性修复
+- `refactor(...)`: 重构与性能优化
+- `chore(deploy)`: Docker Compose、Nginx、Alembic 迁移配置
+- `test(e2e)`: 单元测试与端到端联调验证
+
+---
+
+## 三、 各子系统工程规范
+
+### 3.1 服务器后端（`server-backend/`）
+- **核心技术栈**：Python 3.11+（本机 3.13.9）+ FastAPI + Uvicorn + **PostgreSQL 16**（`SQLAlchemy 2.0 Async` + `asyncpg` + `Alembic`）+ **Redis 7**（`redis.asyncio`）+ `PyJWT` + `passlib[bcrypt]` + `httpx`。
+- **分层目录规范**：
+  - `app/core/`: 配置（`config.py`）、JWT/bcrypt/DeviceToken 鉴权依赖（`security.py`）、PostgreSQL 连接池（`db.py`）、Redis 客户端与 Keyspace 工具（`redis_client.py`）
+  - `app/models/`: SQLAlchemy ORM 模型（严格一一对应 `docs/05` 的 8 张表）
+  - `app/schemas/`: Pydantic v2 请求/响应模型（严格对应 `docs/04` 契约）
+  - `app/services/`: 决策特征树（`feature_tree.py`）、LLM 二次确认与双级缓存（`llm_verifier.py`）、威胁情报聚合（`intelligence.py`）、WebSocket 房间广播（`ws_manager.py`）
+  - `app/api/`: 按角色隔离路由（`auth.py`、`devices.py`、`bindings.py`、`admin.py`、`ws.py`）
+  - `alembic/`: 数据库版本化迁移脚本
+- **安全与权限红线**：
+  1. 密码必须采用 `bcrypt` 加盐哈希入库；设备凭证 `device_token` 入库必须存 SHA-256 哈希；
+  2. 所有普通用户接口必须通过 `require_device_access(current_user, device_id)` 校验 `device_bindings` 有效绑定记录，否则强制返回 `403 Forbidden`；
+  3. 所有 `/api/admin/*` 接口必须通过 `require_admin(current_user)` 校验 `role == 'ADMIN'`，普通用户访问一律 `403 Forbidden`；
+  4. 6 位亲情绑定码严格存 Redis 并强制设置 `TTL = 600s`（10 分钟过期），成功绑定后立即消费删除。
+
+### 3.2 服务器 Web 前端（`server-frontend/`）
+- **核心技术栈**：Vue 3（`<script setup>` + TypeScript）+ Vue Router + Pinia + Vite + Tailwind CSS + ECharts。
+- **权限路由守卫**：未登录跳转 `/login`；`USER` 登录默认进入 `/guardian`（仅展示自己名下的长辈设备列表与监控看板），禁止访问 `/admin/*`；`ADMIN` 登录可进入 `/admin/intelligence`（全局社区反诈情报总览大屏）并可切换监管视图。
+
+### 3.3 Android 客户端（`android-app/` & `mock-rogue-app/`）
+- **核心技术栈**：Kotlin + Jetpack Compose + Material 3 + Coroutines + OkHttp（REST + WebSocket），`minSdk = 24`，`compileSdk = 37`（`targetSdk = 37`）。
+- **认证与安全存储**：
+  - 长辈端首次启动自动调用 `/api/devices/register` 获取永久 `device_id` + `device_token` 并安全存入 `SharedPreferences`；每次需要绑定子女时再点击生成 10 分钟有效的 6 位绑定码（界面带倒计时显示！）；
+  - 子女端必须登录账号获取 JWT Token，支持在顶部切换名下绑定的多台长辈设备，也可随时输入新的 6 位绑定码添加新设备。
+- **Android 13~16 兼容红线**：`network_security_config.xml`、`FOREGROUND_SERVICE_DATA_SYNC`、`QUERY_ALL_PACKAGES`、无障碍 `TYPE_ACCESSIBILITY_OVERLAY` 优先弹窗 + `ElderAlertActivity` 兜底。
+
+---
+
+## 四、 零密钥入库与期末纯净源码打包红线
+
+1. **零密钥入库**：`JWT_SECRET`、`DATABASE_URL`、`REDIS_URL`、`LLM_API_KEY`、初始管理员密码等敏感项严禁硬编码或提交至 GitHub，统一由 `.env` 管理（仓库仅提交 `.env.example`）。
+2. **靶机无害承诺**：`mock-rogue-app` 仅声明演示权限并触发本地弹窗/跳转模拟，绝不采集或上传任何真实个人敏感数据。
+3. **纯净源码打包**：最终提交课程平台的 `<学号>+<姓名>.zip` 严格排除 `.gradle/`、`build/`、`node_modules/`、`dist/`、`__pycache__/`、`.jar`、`.so`、`.env`、`.git/`。
