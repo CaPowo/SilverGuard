@@ -48,7 +48,8 @@
 ### 1.3 标准化业务错误码字典（前端可编程处理）
 | HTTP | `code` | 触发场景与前端建议行为 |
 | :---: | :--- | :--- |
-| `400` | `BAD_REQUEST` | 通用业务参数不合法（如用户名/手机号重复、模型样本不足） |
+| `400` | `BAD_REQUEST` | 通用业务参数不合法（如用户名/手机号重复、高低阈值倒挂） |
+| `400` | `ML_INSUFFICIENT_SAMPLES` | 专属特征库样本不足或缺少正/负样本、或指定了不支持的训练算法 |
 | `400` | `BIND_CODE_EXPIRED_OR_INVALID` | 6 位绑定码不存在、已过 10 分钟或已被他人使用 → 提示长辈端刷新绑定码 |
 | `401` | `AUTH_TOKEN_MISSING` | 未传 Bearer Token 或设备 Token → 跳转登录页 |
 | `401` | `AUTH_TOKEN_EXPIRED` | Access Token 过期 → **前端拦截器自动调用 `/api/v1/auth/refresh` 无感续期** |
@@ -261,7 +262,7 @@
   - `app_name` (`string`, 可选, 应用显示名)
   - `class_name` (`string`, 可选, 窗口/Activity 类名)
   - `visible_text` (`string`, 可选, 最多 1500 字符, 无障碍节点提取的原始文本)
-  - `jump_chain` (`string`, 可选, 最多 500 字符, 端侧附带的近期包名切换链；后端同时维护服务端 10s 滑动跳转窗口)
+  - `jump_chain` (`string`, 可选, 最多 500 字符, 端侧附带的近期包名切换链；后端同时维护服务端 `12s` 滑动跳转窗口)
 - **Output `200 data`**：
 ```json
 {
