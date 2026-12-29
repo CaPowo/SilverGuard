@@ -83,10 +83,14 @@ flowchart TD
 
 ---
 
-## 五、 端侧无障碍动态行为规则引擎
+## 五、 后端动态行为监测大脑（纯瘦端遥测采集 + 云端统一研判与指令下发）
 
-运行于长辈端 `SilverGuardAccessibilityService`，服务端结合 TTL Store `6s` 防抖令牌避免告警风暴：
-1. **`BLOCKED_LAUNCH`**：打开子女拉黑包名 → 0-Token 秒退桌面 + 语音提醒；
-2. **`SETTINGS_HIJACK`**：非白名单 App 12s 内诱导跳入系统无障碍/未知来源安装/悬浮窗设置页 → 极危红标遮罩 + 一键回桌面；
-3. **`AD_POPUP`**：前台窗口命中 ≥ 2 个诈骗/领奖诱导特征词 → 高危遮罩 + 上报；
-4. **`ILLEGAL_JUMP`**：10s 状态机捕获连续 3 跳或强跳安装器/外部下载页 → 警告遮罩 + 链路存证。
+手机长辈端 **不内置任何风险判定逻辑或硬编码词库**，`AccessibilityService` 仅作轻量传感器将前台原始窗口遥测 `{package_name, app_name, class_name, visible_text, jump_chain}`（经基础 800ms 变化节流）通过 `POST /api/v1/elder/telemetry/window` 或 WebSocket `TELEMETRY_WINDOW` 上报后端；**全部动态识别与动作裁决 100% 在后端 `dynamic_brain` 完成**，并结合 TTL Store `6s` 防抖后向手机下发标准 `directive` 指令：
+
+| 后端识别类型 | 后端统一判定条件（关键词与阈值支持后台热配） | 下发给长辈端的指令 (`directive.action`) |
+| :--- | :--- | :--- |
+| **`BLOCKED_LAUNCH`** | 上报 `package_name` 命中该设备拉黑列表（`app_audits.control_status = BLOCKED`） | **`FORCE_HOME_AND_WARN`**（0-Token 秒退安全桌面 + 红卡 + TTS） |
+| **`SETTINGS_HIJACK`** | 目标进入 `com.android.settings` / 安装器且 `visible_text` 含敏感设置词（无障碍/未知来源/悬浮窗/设备管理），且后端 12s 跳转窗口内上一应用为非白名单第三方 App | **`FORCE_HOME_AND_WARN`**（极危强阻断 + 退桌面 + 语音劝阻） |
+| **`AD_POPUP`** | 非白名单第三方 App 窗口 `visible_text` 命中 ≥ 2 个后台可配诈骗/领奖诱导特征词 | **`SHOW_WARNING_OVERLAY`**（高危遮罩 + 语音提醒 + 一键回桌面） |
+| **`ILLEGAL_JUMP`** | 后端 10s 滑动窗口捕获连续 3 跳非桌面跨包切换，或非白名单 App 强跳伪装下载页/安装器/外部下载页 | **`SHOW_WARNING_OVERLAY`**（警示遮罩 + 链路存证） |
+| **正常界面** | 未命中任何风险规则 | **`NOOP`**（无打扰、不入库） |
