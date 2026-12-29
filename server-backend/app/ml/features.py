@@ -1,7 +1,10 @@
 """
-28-Dimensional Deterministic Feature Extractor (FeatureVector v1).
-Shared across all Stage-1 ML models (rule_tree, logistic_regression, random_forest, gbdt, mlp)
-so training samples in `app_feature_samples` and live inference are 100% aligned.
+40-Dimensional Dual-View Deterministic Feature Extractor (FeatureVector v2).
+  - View A (26 dims): Universal AOSP Android Permission Structure (100% aligned with UCI NATICUSdroid
+    and live Android PackageManager permissions, zero GMS/Google Play regional bias).
+  - View B (14 dims): Chinese Elder-Security Semantic, Channel & Cross-Dimension Mismatch Features
+    (with explicit `has_semantic_context` indicator so public permission corpora and Chinese domain
+    corpora co-train cleanly without domain skew).
 """
 from __future__ import annotations
 
@@ -12,73 +15,104 @@ from typing import Iterable
 
 import numpy as np
 
-FEATURE_SCHEMA_VERSION = "v1"
+FEATURE_SCHEMA_VERSION = "v2"
 
 FEATURE_NAMES: tuple[str, ...] = (
-    # 1. Source & identity (2)
-    "is_sideloaded",
-    "is_trusted_prefix",
-    # 2. Naming semantics (5)
-    "bait_keyword_hits",
-    "utility_keyword_hits",
-    "comm_keyword_hits",
-    "app_name_len",
-    "has_promo_number",
-    # 3. Permission totals (3)
+    # ==================== View A: Universal Android Permission Structure (26) ====================
+    # A1. Permission volume & density (3)
     "total_perm_count",
     "high_risk_perm_count",
     "high_risk_perm_ratio",
-    # 4. Sensitive permissions binary flags (12)
+    # A2. Privacy exfiltration permissions (6)
     "perm_read_sms",
     "perm_receive_sms",
     "perm_send_sms",
     "perm_read_call_log",
     "perm_read_contacts",
+    "perm_write_contacts",
+    # A3. Device identity & location/audio surveillance (4)
+    "perm_read_phone_state",
+    "perm_fine_location",
+    "perm_coarse_location",
+    "perm_record_audio",
+    # A4. Popup / Hijack / Persistence / Adware permissions (9, empirically top-ranked on NATICUSdroid)
     "perm_system_alert_window",
     "perm_request_install",
     "perm_accessibility",
     "perm_boot_completed",
-    "perm_fine_location",
-    "perm_record_audio",
-    "perm_read_phone_state",
-    # 5. Runtime / component signals (2)
+    "perm_install_shortcut",
+    "perm_get_tasks",
+    "perm_write_settings",
+    "perm_kill_bg_or_restart",
+    "perm_disable_keyguard",
+    # A5. Peripheral system control permissions (4)
+    "perm_call_phone",
+    "perm_read_ext_storage",
+    "perm_write_ext_storage",
+    "perm_change_wifi_state",
+    # ==================== View B: Chinese Elder Semantic & Channel Mismatch (14) ====================
+    # B1. Context & distribution channel (3)
+    "has_semantic_context",
+    "is_sideloaded",
+    "is_trusted_prefix",
+    # B2. Naming domain semantics (5)
+    "bait_keyword_hits",
+    "utility_keyword_hits",
+    "comm_finance_keyword_hits",
+    "app_name_len",
+    "has_promo_number",
+    # B3. Runtime / component signals (2)
     "behavior_clipboard",
     "behavior_boot_receiver",
-    # 6. Cross-dimension semantic mismatch interactions (4)
+    # B4. Cross-dimension semantic-permission mismatch interactions (4)
     "cross_bait_x_sms_call",
     "cross_bait_x_overlay_install",
-    "cross_utility_x_comm_priv",
+    "cross_utility_x_hijack_priv",
     "cross_sideload_x_high_risk",
 )
 
+assert len(FEATURE_NAMES) == 40, f"Expected 40 v2 features, got {len(FEATURE_NAMES)}"
+
 FEATURE_LABELS_ZH: dict[str, str] = {
-    "is_sideloaded": "非官方商店侧载安装",
-    "is_trusted_prefix": "系统/主流可信包名前缀",
-    "bait_keyword_hits": "适老福利/清理诱饵词命中数",
-    "utility_keyword_hits": "基础生活工具命名特征",
-    "comm_keyword_hits": "通信/社交/守护命名特征",
-    "app_name_len": "应用名称字符长度",
-    "has_promo_number": "名称含数字促销诱惑",
     "total_perm_count": "声明总权限数量",
     "high_risk_perm_count": "敏感高危权限数量",
     "high_risk_perm_ratio": "高危权限占比",
     "perm_read_sms": "读取短信验证码权限",
     "perm_receive_sms": "拦截接收短信权限",
     "perm_send_sms": "后台发送短信权限",
-    "perm_read_call_log": "读取通话记录权限",
+    "perm_read_call_log": "读取通话记录/监听来电权限",
     "perm_read_contacts": "读取通讯录权限",
+    "perm_write_contacts": "修改/写入通讯录权限",
+    "perm_read_phone_state": "读取设备识别码/电话状态权限",
+    "perm_fine_location": "精确定位权限",
+    "perm_coarse_location": "粗略定位权限",
+    "perm_record_audio": "后台录音权限",
     "perm_system_alert_window": "全局悬浮窗弹窗权限",
     "perm_request_install": "诱导安装未知应用权限",
     "perm_accessibility": "无障碍全局控制权限",
     "perm_boot_completed": "开机静默自启权限",
-    "perm_fine_location": "精确定位权限",
-    "perm_record_audio": "后台录音权限",
-    "perm_read_phone_state": "读取设备识别码权限",
+    "perm_install_shortcut": "桌面静默创建快捷方式权限",
+    "perm_get_tasks": "探测前台运行应用权限",
+    "perm_write_settings": "篡改系统全局设置权限",
+    "perm_kill_bg_or_restart": "强行结束后台进程权限",
+    "perm_disable_keyguard": "绕过/劫持锁屏界面权限",
+    "perm_call_phone": "直接发起拨号权限",
+    "perm_read_ext_storage": "读取外部存储文件权限",
+    "perm_write_ext_storage": "写入外部存储文件权限",
+    "perm_change_wifi_state": "切换 WiFi/网络状态权限",
+    "has_semantic_context": "包含中文应用语义上下文",
+    "is_sideloaded": "非官方应用商店侧载安装",
+    "is_trusted_prefix": "系统/国内主流可信包名前缀",
+    "bait_keyword_hits": "适老福利/清理诱饵词命中数",
+    "utility_keyword_hits": "基础生活工具命名特征",
+    "comm_finance_keyword_hits": "通信/金融/出行/守护合法高权领域特征",
+    "app_name_len": "应用名称字符长度",
+    "has_promo_number": "名称含数字促销诱惑",
     "behavior_clipboard": "存在剪贴板探测特征",
     "behavior_boot_receiver": "注册开机自启广播组件",
-    "cross_bait_x_sms_call": "【交叉矛盾】福利诱饵外衣 × 短信/通话隐私",
-    "cross_bait_x_overlay_install": "【交叉矛盾】福利诱饵外衣 × 悬浮窗/未知安装",
-    "cross_utility_x_comm_priv": "【交叉矛盾】基础工具类 × 通信/剪贴板隐私",
+    "cross_bait_x_sms_call": "【交叉矛盾】福利诱饵外衣 × 短信/通话/通讯录隐私",
+    "cross_bait_x_overlay_install": "【交叉矛盾】福利诱饵外衣 × 悬浮窗/安装/桌面快捷方式/改设置",
+    "cross_utility_x_hijack_priv": "【交叉矛盾】基础工具类 × 通信隐私/悬浮窗/无障碍/系统篡改",
     "cross_sideload_x_high_risk": "【交叉矛盾】侧载来源 × 多项高危权限",
 }
 
@@ -88,11 +122,20 @@ SENSITIVE_PERM_LABELS: dict[str, str] = {
     "android.permission.SEND_SMS": "后台发送短信",
     "android.permission.READ_CALL_LOG": "读取通话记录",
     "android.permission.PROCESS_OUTGOING_CALLS": "监听呼出电话",
+    "android.permission.PROCESS_INCOMING_CALLS": "监听呼入电话",
     "android.permission.READ_CONTACTS": "读取通讯录",
+    "android.permission.WRITE_CONTACTS": "修改通讯录",
+    "android.permission.CALL_PHONE": "直接拨打电话",
     "android.permission.SYSTEM_ALERT_WINDOW": "全局悬浮窗弹窗",
     "android.permission.REQUEST_INSTALL_PACKAGES": "诱导安装未知应用",
     "android.permission.BIND_ACCESSIBILITY_SERVICE": "无障碍全局控制",
     "android.permission.RECEIVE_BOOT_COMPLETED": "开机静默自启",
+    "com.android.launcher.permission.INSTALL_SHORTCUT": "静默创建桌面快捷方式",
+    "android.permission.GET_TASKS": "探测前台运行应用",
+    "android.permission.WRITE_SETTINGS": "修改系统全局设置",
+    "android.permission.KILL_BACKGROUND_PROCESSES": "强行结束后台进程",
+    "android.permission.RESTART_PACKAGES": "重启/终止其他应用",
+    "android.permission.DISABLE_KEYGUARD": "绕过锁屏界面弹窗",
     "android.permission.READ_PHONE_STATE": "读取设备识别码",
     "android.permission.ACCESS_FINE_LOCATION": "精确定位",
     "android.permission.RECORD_AUDIO": "后台录音",
@@ -108,44 +151,109 @@ TRUSTED_PACKAGE_PREFIXES = (
     "com.eg.android.AlipayGphone",
     "com.alibaba.android.rimet",
     "com.autonavi.minimap",
+    "com.baidu.baidumap",
+    "com.icbc",
+    "com.chinamworld.main",
+    "com.cmbchina.",
+    "com.bankcomm.",
+    "com.abchina.",
+    "com.boc.",
+    "com.sankuai.meituan",
+    "com.sdu.didi",
+    "com.greenpoint.android.mc10086",
+    "com.sinovatech.unicom",
+    "com.ct.client",
+    "com.huawei.",
+    "com.hihonor.",
+    "com.miui.",
+    "com.xiaomi.",
+    "com.coloros.",
+    "com.vivo.",
+    "cn.gov.tax.",
+    "com.tmri.app.",
 )
 
 BAIT_KEYWORDS = (
-    "领鸡蛋", "免费鸡蛋", "免费领", "领红包", "走路赚钱", "看视频赚钱", "天天领",
-    "强力清理", "极速清理", "清理大师", "手机降温", "病毒查杀", "省电大师", "WiFi万能",
-    "福利", "大奖", "抽奖", "提现", "红包", "免费送", "领现金", "赚金币", "极速版",
+    "领鸡蛋", "免费鸡蛋", "免费领", "领红包", "走路赚钱", "计步赚钱", "看视频赚钱", "天天领",
+    "强力清理", "极速清理", "清理大师", "垃圾清理", "手机降温", "病毒查杀", "省电大师", "省电王",
+    "wifi万能", "免费wifi", "极速wifi", "福利", "大奖", "抽奖", "提现", "红包", "免费送",
+    "领现金", "赚金币", "极速版", "免费听书", "领米面", "领话费", "抢红包", "一元购",
 )
 
 UTILITY_KEYWORDS = (
-    "日历", "万年历", "手电筒", "天气", "计算器", "计步", "广场舞", "戏曲",
-    "养生", "壁纸", "铃声", "放大镜", "时钟", "闹钟", "便签", "食谱", "相册", "听书",
+    "日历", "万年历", "老黄历", "手电筒", "天气", "计算器", "计步", "广场舞", "戏曲",
+    "养生", "壁纸", "铃声", "闹钟", "便签", "扫描", "食谱", "相册", "放大镜", "听书",
+    "小说", "清理", "省电", "降温", "指南针", "录音笔", "菜谱",
 )
 
-COMM_KEYWORDS = (
-    "微信", "电话", "短信", "通讯", "拨号", "联系人", "钉钉", "QQ", "守护", "支付宝",
+COMM_FINANCE_KEYWORDS = (
+    "微信", "qq", "钉钉", "支付宝", "电话", "短信", "通讯录", "联系人", "守护", "反诈",
+    "银行", "农行", "工行", "建行", "招行", "中行", "交行", "邮储", "医保", "社保", "交管",
+    "营业厅", "移动", "联通", "电信", "地图", "导航", "打车", "出行", "外卖", "读屏",
+    "安全中心", "手机管家", "手表", "定位", "挂号", "健康码", "政务", "学习强国",
 )
+
+_HIGH_RISK_KEYS = (
+    "perm_read_sms",
+    "perm_receive_sms",
+    "perm_send_sms",
+    "perm_read_call_log",
+    "perm_read_contacts",
+    "perm_write_contacts",
+    "perm_read_phone_state",
+    "perm_fine_location",
+    "perm_record_audio",
+    "perm_system_alert_window",
+    "perm_request_install",
+    "perm_accessibility",
+    "perm_boot_completed",
+    "perm_install_shortcut",
+    "perm_get_tasks",
+    "perm_write_settings",
+    "perm_kill_bg_or_restart",
+    "perm_disable_keyguard",
+    "perm_call_phone",
+)
+
+
+def normalize_permissions(permissions: Iterable[str]) -> set[str]:
+    out: set[str] = set()
+    for p in permissions or ():
+        s = str(p).strip()
+        if not s:
+            continue
+        # Fix known NATICUSdroid typo column
+        if s == "android.permission.android.permission.READ_PHONE_STATE":
+            s = "android.permission.READ_PHONE_STATE"
+        out.add(s)
+    return out
 
 
 def classify_domain(app_name: str, package_name: str) -> str:
-    pkg_l = package_name.lower()
-    if any(k in app_name for k in BAIT_KEYWORDS) or any(t in pkg_l for t in ("freeegg", "hongbao", "cleanmaster", "cashbonus")):
-        return "福利诱惑/广告马甲类"
-    if any(k in app_name for k in UTILITY_KEYWORDS):
+    name_l = (app_name or "").lower()
+    pkg_l = (package_name or "").lower()
+    if any(pkg_l.startswith(p.lower()) for p in TRUSTED_PACKAGE_PREFIXES):
+        return "可信生态/系统应用"
+    if any(k in name_l for k in BAIT_KEYWORDS):
+        return "福利诱惑/清理马甲类"
+    if any(k in name_l for k in COMM_FINANCE_KEYWORDS):
+        return "通信/金融/刚需服务类"
+    if any(k in name_l for k in UTILITY_KEYWORDS):
         return "基础生活工具类"
-    if any(k in app_name for k in COMM_KEYWORDS):
-        return "通信或守护类"
-    return "普通第三方应用"
+    return "常规第三方应用"
 
 
 def extract_high_risk_labels(permissions: Iterable[str], behaviors: Iterable[str]) -> list[str]:
+    perms = normalize_permissions(permissions)
+    behs = {str(b).strip() for b in (behaviors or ()) if str(b).strip()}
     labels: list[str] = []
-    for p in permissions:
-        if p in SENSITIVE_PERM_LABELS and SENSITIVE_PERM_LABELS[p] not in labels:
-            labels.append(SENSITIVE_PERM_LABELS[p])
-    for b in behaviors:
-        mapped = SENSITIVE_PERM_LABELS.get(b, b)
-        if mapped and mapped not in labels:
-            labels.append(mapped)
+    for k, zh in SENSITIVE_PERM_LABELS.items():
+        if k in perms or k in behs:
+            labels.append(zh)
+    if any("剪贴板" in b or "clipboard" in b.lower() for b in behs) and "读取手机剪贴板" not in labels:
+        labels.append("读取手机剪贴板")
+    if any("自启" in b or "boot" in b.lower() for b in behs) and "开机静默自启" not in labels:
+        labels.append("开机静默自启")
     return labels
 
 
@@ -155,83 +263,148 @@ def extract_feature_dict(
     permissions: Iterable[str],
     behaviors: Iterable[str],
     is_sideloaded: bool,
+    has_semantic_context: bool | None = None,
 ) -> dict[str, float]:
-    perms = set(permissions or [])
-    behs = set(behaviors or [])
+    perms = normalize_permissions(permissions)
+    behs = [str(b).strip() for b in (behaviors or ()) if str(b).strip()]
+    name_l = (app_name or "").lower()
     pkg_l = (package_name or "").lower()
-    name = (app_name or "").strip()
 
-    is_trusted = 1.0 if any(pkg_l.startswith(p) for p in TRUSTED_PACKAGE_PREFIXES) else 0.0
-    bait_hits = float(sum(1 for k in BAIT_KEYWORDS if k in name) + (1 if any(t in pkg_l for t in ("freeegg", "hongbao", "cashbonus")) else 0))
-    utility_hits = float(sum(1 for k in UTILITY_KEYWORDS if k in name))
-    comm_hits = float(sum(1 for k in COMM_KEYWORDS if k in name))
-    has_promo_num = 1.0 if bool(re.search(r"\d+", name)) else 0.0
+    if has_semantic_context is None:
+        # Public permission-only datasets use synthetic package prefix `naticus.`
+        has_semantic_context = not pkg_l.startswith("naticus.")
 
+    # View A: Universal Android Permission Structure (26 dims)
     p_read_sms = 1.0 if "android.permission.READ_SMS" in perms else 0.0
     p_recv_sms = 1.0 if "android.permission.RECEIVE_SMS" in perms else 0.0
     p_send_sms = 1.0 if "android.permission.SEND_SMS" in perms else 0.0
-    p_call_log = 1.0 if ("android.permission.READ_CALL_LOG" in perms or "android.permission.PROCESS_OUTGOING_CALLS" in perms) else 0.0
+    p_call_log = (
+        1.0
+        if (
+            "android.permission.READ_CALL_LOG" in perms
+            or "android.permission.PROCESS_OUTGOING_CALLS" in perms
+            or "android.permission.PROCESS_INCOMING_CALLS" in perms
+        )
+        else 0.0
+    )
     p_contacts = 1.0 if "android.permission.READ_CONTACTS" in perms else 0.0
+    p_write_contacts = 1.0 if "android.permission.WRITE_CONTACTS" in perms else 0.0
+    p_phone_state = 1.0 if "android.permission.READ_PHONE_STATE" in perms else 0.0
+    p_fine_loc = 1.0 if "android.permission.ACCESS_FINE_LOCATION" in perms else 0.0
+    p_coarse_loc = 1.0 if "android.permission.ACCESS_COARSE_LOCATION" in perms else 0.0
+    p_audio = 1.0 if "android.permission.RECORD_AUDIO" in perms else 0.0
     p_overlay = 1.0 if "android.permission.SYSTEM_ALERT_WINDOW" in perms else 0.0
     p_install = 1.0 if "android.permission.REQUEST_INSTALL_PACKAGES" in perms else 0.0
     p_acc = 1.0 if "android.permission.BIND_ACCESSIBILITY_SERVICE" in perms else 0.0
     p_boot = 1.0 if "android.permission.RECEIVE_BOOT_COMPLETED" in perms else 0.0
-    p_loc = 1.0 if "android.permission.ACCESS_FINE_LOCATION" in perms else 0.0
-    p_audio = 1.0 if "android.permission.RECORD_AUDIO" in perms else 0.0
-    p_phone_state = 1.0 if "android.permission.READ_PHONE_STATE" in perms else 0.0
-
-    b_clip = 1.0 if ("CLIPBOARD_ACCESS" in behs or any("剪贴板" in b for b in behs)) else 0.0
-    b_boot = 1.0 if (p_boot > 0 or any("开机自启" in b or "BOOT" in b.upper() for b in behs)) else 0.0
-
-    high_risk_count = (
-        p_read_sms + p_recv_sms + p_send_sms + p_call_log + p_contacts
-        + p_overlay + p_install + p_acc + p_boot + p_loc + p_audio + p_phone_state + b_clip
+    p_shortcut = 1.0 if "com.android.launcher.permission.INSTALL_SHORTCUT" in perms else 0.0
+    p_get_tasks = 1.0 if "android.permission.GET_TASKS" in perms else 0.0
+    p_write_settings = 1.0 if "android.permission.WRITE_SETTINGS" in perms else 0.0
+    p_kill_bg = (
+        1.0
+        if (
+            "android.permission.KILL_BACKGROUND_PROCESSES" in perms
+            or "android.permission.RESTART_PACKAGES" in perms
+        )
+        else 0.0
     )
-    total_perms = float(max(len(perms), int(high_risk_count)))
-    high_risk_ratio = round(high_risk_count / max(1.0, total_perms), 4)
+    p_keyguard = 1.0 if "android.permission.DISABLE_KEYGUARD" in perms else 0.0
+    p_call_phone = 1.0 if "android.permission.CALL_PHONE" in perms else 0.0
+    p_read_ext = 1.0 if "android.permission.READ_EXTERNAL_STORAGE" in perms else 0.0
+    p_write_ext = 1.0 if "android.permission.WRITE_EXTERNAL_STORAGE" in perms else 0.0
+    p_change_wifi = 1.0 if "android.permission.CHANGE_WIFI_STATE" in perms else 0.0
 
-    has_sms_or_call = 1.0 if (p_read_sms + p_recv_sms + p_send_sms + p_call_log + p_contacts + b_clip) > 0 else 0.0
-    has_hijack = 1.0 if (p_overlay + p_install + p_acc) > 0 else 0.0
-
-    cross_bait_sms = 1.0 if (bait_hits > 0 and has_sms_or_call > 0) else 0.0
-    cross_bait_hijack = 1.0 if (bait_hits > 0 and has_hijack > 0) else 0.0
-    cross_util_comm = 1.0 if (utility_hits > 0 and comm_hits == 0 and (p_read_sms + p_recv_sms + p_call_log + b_clip) > 0) else 0.0
-    cross_sideload_hr = round((1.0 if is_sideloaded else 0.0) * high_risk_count, 2)
-
-    return {
-        "is_sideloaded": 1.0 if is_sideloaded else 0.0,
-        "is_trusted_prefix": is_trusted,
-        "bait_keyword_hits": bait_hits,
-        "utility_keyword_hits": utility_hits,
-        "comm_keyword_hits": comm_hits,
-        "app_name_len": float(min(len(name), 32)),
-        "has_promo_number": has_promo_num,
-        "total_perm_count": total_perms,
-        "high_risk_perm_count": high_risk_count,
-        "high_risk_perm_ratio": high_risk_ratio,
+    perm_map = {
         "perm_read_sms": p_read_sms,
         "perm_receive_sms": p_recv_sms,
         "perm_send_sms": p_send_sms,
         "perm_read_call_log": p_call_log,
         "perm_read_contacts": p_contacts,
+        "perm_write_contacts": p_write_contacts,
+        "perm_read_phone_state": p_phone_state,
+        "perm_fine_location": p_fine_loc,
+        "perm_coarse_location": p_coarse_loc,
+        "perm_record_audio": p_audio,
         "perm_system_alert_window": p_overlay,
         "perm_request_install": p_install,
         "perm_accessibility": p_acc,
         "perm_boot_completed": p_boot,
-        "perm_fine_location": p_loc,
-        "perm_record_audio": p_audio,
-        "perm_read_phone_state": p_phone_state,
-        "behavior_clipboard": b_clip,
-        "behavior_boot_receiver": b_boot,
+        "perm_install_shortcut": p_shortcut,
+        "perm_get_tasks": p_get_tasks,
+        "perm_write_settings": p_write_settings,
+        "perm_kill_bg_or_restart": p_kill_bg,
+        "perm_disable_keyguard": p_keyguard,
+        "perm_call_phone": p_call_phone,
+        "perm_read_ext_storage": p_read_ext,
+        "perm_write_ext_storage": p_write_ext,
+        "perm_change_wifi_state": p_change_wifi,
+    }
+
+    total_perms = float(len(perms))
+    high_risk_cnt = float(sum(perm_map[k] for k in _HIGH_RISK_KEYS))
+    high_risk_ratio = round(high_risk_cnt / max(1.0, total_perms), 4)
+
+    # View B: Chinese Elder Semantic & Channel Mismatch (14 dims)
+    sem_flag = 1.0 if has_semantic_context else 0.0
+    if has_semantic_context:
+        sideload_f = 1.0 if is_sideloaded else 0.0
+        trusted_prefix = 1.0 if any(pkg_l.startswith(p.lower()) for p in TRUSTED_PACKAGE_PREFIXES) else 0.0
+        bait_hits = float(sum(1 for k in BAIT_KEYWORDS if k in name_l))
+        utility_hits = float(sum(1 for k in UTILITY_KEYWORDS if k in name_l))
+        comm_fin_hits = float(sum(1 for k in COMM_FINANCE_KEYWORDS if k in name_l))
+        name_len = float(len(app_name or ""))
+        has_promo_num = 1.0 if re.search(r"(9\.9|0元|免费|100|50|888|领\d+|\d+元)", app_name or "") else 0.0
+        beh_clip = 1.0 if any("clipboard" in b.lower() or "剪贴板" in b for b in behs) else 0.0
+        beh_boot = 1.0 if (p_boot > 0.0 or any("boot" in b.lower() or "自启" in b for b in behs)) else 0.0
+
+        has_comm_priv = (p_read_sms + p_recv_sms + p_send_sms + p_call_log + p_contacts + p_write_contacts + beh_clip) > 0
+        has_hijack_priv = (p_overlay + p_install + p_acc + p_shortcut + p_get_tasks + p_write_settings + p_keyguard) > 0
+
+        cross_bait_sms = 1.0 if (bait_hits > 0 and has_comm_priv) else 0.0
+        cross_bait_overlay = 1.0 if (bait_hits > 0 and has_hijack_priv) else 0.0
+        cross_util_hijack = (
+            1.0 if (utility_hits > 0 and comm_fin_hits == 0 and (has_comm_priv or has_hijack_priv)) else 0.0
+        )
+        cross_sideload_hr = 1.0 if (sideload_f > 0 and high_risk_cnt >= 3.0) else 0.0
+    else:
+        sideload_f = 0.0
+        trusted_prefix = 0.0
+        bait_hits = 0.0
+        utility_hits = 0.0
+        comm_fin_hits = 0.0
+        name_len = 0.0
+        has_promo_num = 0.0
+        beh_clip = 0.0
+        beh_boot = 0.0
+        cross_bait_sms = 0.0
+        cross_bait_overlay = 0.0
+        cross_util_hijack = 0.0
+        cross_sideload_hr = 0.0
+
+    return {
+        "total_perm_count": total_perms,
+        "high_risk_perm_count": high_risk_cnt,
+        "high_risk_perm_ratio": high_risk_ratio,
+        **perm_map,
+        "has_semantic_context": sem_flag,
+        "is_sideloaded": sideload_f,
+        "is_trusted_prefix": trusted_prefix,
+        "bait_keyword_hits": bait_hits,
+        "utility_keyword_hits": utility_hits,
+        "comm_finance_keyword_hits": comm_fin_hits,
+        "app_name_len": name_len,
+        "has_promo_number": has_promo_num,
+        "behavior_clipboard": beh_clip,
+        "behavior_boot_receiver": beh_boot,
         "cross_bait_x_sms_call": cross_bait_sms,
-        "cross_bait_x_overlay_install": cross_bait_hijack,
-        "cross_utility_x_comm_priv": cross_util_comm,
+        "cross_bait_x_overlay_install": cross_bait_overlay,
+        "cross_utility_x_hijack_priv": cross_util_hijack,
         "cross_sideload_x_high_risk": cross_sideload_hr,
     }
 
 
 def vector_from_dict(feat_dict: dict[str, float]) -> np.ndarray:
-    return np.array([float(feat_dict.get(k, 0.0)) for k in FEATURE_NAMES], dtype=np.float64)
+    return np.array([float(feat_dict.get(name, 0.0)) for name in FEATURE_NAMES], dtype=np.float64)
 
 
 def compute_sample_hash(
@@ -241,16 +414,15 @@ def compute_sample_hash(
     behaviors: Iterable[str],
     is_sideloaded: bool,
 ) -> str:
-    raw = json.dumps(
+    payload = json.dumps(
         {
-            "pkg": package_name.strip().lower(),
-            "name": app_name.strip(),
-            "perms": sorted(set(permissions or [])),
-            "behs": sorted(set(behaviors or [])),
+            "pkg": (package_name or "").strip().lower(),
+            "name": (app_name or "").strip(),
+            "perms": sorted(normalize_permissions(permissions)),
+            "behs": sorted({str(b).strip() for b in (behaviors or ()) if str(b).strip()}),
             "sideload": bool(is_sideloaded),
-            "schema": FEATURE_SCHEMA_VERSION,
         },
         ensure_ascii=False,
         sort_keys=True,
     )
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:48]
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()

@@ -1,11 +1,11 @@
 """
-Pluggable Risk Scorers (Strategy Pattern).
+Pluggable Risk Scorers (Strategy Pattern, FeatureVector v2 · 40-dim).
 Supports 5 algorithms behind one unified BaseRiskScorer interface:
-  1. rule_tree           (Zero-shot explicit 4-subtree explainable baseline)
-  2. logistic_regression (Linear baseline with L2 regularization & coefficient explanations)
-  3. random_forest       (Ensemble tree classifier, robust on small-to-medium feature libraries)
-  4. gbdt                (Gradient Boosted Decision Trees, strong non-linear interaction capture)
-  5. mlp                 (Multi-Layer Perceptron neural network classifier)
+  1. rule_tree           (Zero-shot explicit 5-subtree explainable baseline)
+  2. logistic_regression (L2-regularized linear classifier with StandardScaler)
+  3. random_forest       (Regularized ensemble tree + optional Sigmoid probability calibration)
+  4. gbdt                (Subsampled Gradient Boosted Decision Trees + optional Sigmoid calibration)
+  5. mlp                 (Regularized Neural Network with weighted stratified resampling alignment)
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.neural_network import MLPClassifier
@@ -61,9 +62,9 @@ class BaseRiskScorer(ABC):
 
 
 class RuleTreeScorer(BaseRiskScorer):
-    """Explicit 4-Subtree Weighted Feature Decision Tree (Cold-Start & Zero-Shot Baseline)."""
+    """Explicit 5-Subtree Weighted Feature Decision Tree (Cold-Start & Zero-Shot Baseline, v2)."""
 
-    def __init__(self, model_version: str = "rule-tree-v1") -> None:
+    def __init__(self, model_version: str = "rule-tree-v2") -> None:
         self.algorithm = "rule_tree"
         self.model_version = model_version
 
@@ -73,7 +74,7 @@ class RuleTreeScorer(BaseRiskScorer):
         package_name: str,
         feat_dict: dict[str, float],
     ) -> ScorePrediction:
-        pkg_l = package_name.lower()
+        pkg_l = (package_name or "").lower()
         domain = classify_domain(app_name, package_name)
         paths: list[str] = []
 
@@ -92,55 +93,101 @@ class RuleTreeScorer(BaseRiskScorer):
                 probability=0.08,
                 algorithm=self.algorithm,
                 model_version=self.model_version,
-                explanations=["[根节点] 命中系统/主流可信包名前缀 -> 低危直出 (8分)"],
+                explanations=["[根节点] 命中系统/国内主流可信包名前缀 -> 低危直出 (8分)"],
                 domain="可信生态/系统应用",
             )
 
         score = 0
+        is_legit_domain = feat_dict.get("comm_finance_keyword_hits", 0.0) > 0 and feat_dict.get("bait_keyword_hits", 0.0) == 0
+
         if feat_dict.get("is_sideloaded", 0.0) > 0:
             score += 14
             paths.append("[来源子树] 非官方应用商店侧载安装 (+14)")
-        else:
-            paths.append("[来源子树] 常规商店/已知渠道安装 (+0)")
 
         if feat_dict.get("bait_keyword_hits", 0.0) > 0:
             score += 22
-            paths.append(f"[命名子树] 命中适老诈骗高频诱饵词「{app_name}」(+22)")
+            paths.append(f"[命名子树] 命中适老诈骗/清理诱饵词「{app_name}」(+22)")
 
-        sms_cnt = int(feat_dict.get("perm_read_sms", 0) + feat_dict.get("perm_receive_sms", 0) + feat_dict.get("perm_send_sms", 0))
-        call_cnt = int(feat_dict.get("perm_read_call_log", 0) + feat_dict.get("perm_read_contacts", 0))
+        # Privacy exfiltration subtree
+        sms_cnt = int(
+            feat_dict.get("perm_read_sms", 0)
+            + feat_dict.get("perm_receive_sms", 0)
+            + feat_dict.get("perm_send_sms", 0)
+        )
+        call_cnt = int(
+            feat_dict.get("perm_read_call_log", 0)
+            + feat_dict.get("perm_read_contacts", 0)
+            + feat_dict.get("perm_write_contacts", 0)
+        )
 
         if sms_cnt > 0:
             pts = 24 if sms_cnt >= 2 else 18
             score += pts
-            paths.append(f"[隐私子树] 申请短信读取/拦截权限 ({sms_cnt}项) (+{pts})")
+            paths.append(f"[隐私子树] 申请短信读取/拦截/发送权限 ({sms_cnt}项) (+{pts})")
         if call_cnt > 0:
-            pts = 16 if call_cnt >= 2 else 10
+            pts = 14 if call_cnt >= 2 else 8
+            if is_legit_domain:
+                pts = max(2, pts // 3)
             score += pts
             paths.append(f"[隐私子树] 申请通话记录/通讯录权限 ({call_cnt}项) (+{pts})")
         if feat_dict.get("behavior_clipboard", 0.0) > 0:
             score += 14
             paths.append("[隐私子树] 存在剪贴板探测特征 (+14)")
 
+        # Adware / Hijack / Persistence subtree (aligned with NATICUSdroid empirical top permissions)
         if feat_dict.get("perm_accessibility", 0.0) > 0:
-            score += 24
-            paths.append("[劫持子树] 声明无障碍全局控制权限 (+24)")
+            pts = 6 if is_legit_domain else 24
+            score += pts
+            paths.append(f"[劫持子树] 声明无障碍全局控制权限 (+{pts})")
         if feat_dict.get("perm_system_alert_window", 0.0) > 0:
-            score += 16
-            paths.append("[劫持子树] 声明全局悬浮窗弹窗权限 (+16)")
+            pts = 8 if is_legit_domain else 16
+            score += pts
+            paths.append(f"[劫持子树] 声明全局悬浮窗弹窗权限 (+{pts})")
         if feat_dict.get("perm_request_install", 0.0) > 0:
             score += 18
             paths.append("[劫持子树] 声明安装未知应用权限 (+18)")
-        if feat_dict.get("behavior_boot_receiver", 0.0) > 0:
-            score += 10
-            paths.append("[保活子树] 存在开机自启广播组件 (+10)")
+        if feat_dict.get("perm_install_shortcut", 0.0) > 0:
+            score += 14
+            paths.append("[广告子树] 声明桌面静默创建快捷方式权限 (+14)")
+        if feat_dict.get("perm_get_tasks", 0.0) > 0:
+            score += 12
+            paths.append("[广告子树] 声明探测前台应用权限 (GET_TASKS) (+12)")
+        if feat_dict.get("perm_write_settings", 0.0) > 0:
+            pts = 4 if is_legit_domain else 10
+            score += pts
+            paths.append(f"[劫持子树] 声明修改系统全局设置权限 (+{pts})")
+        if feat_dict.get("perm_disable_keyguard", 0.0) > 0:
+            score += 12
+            paths.append("[劫持子树] 声明绕过锁屏弹窗权限 (+12)")
+        if feat_dict.get("perm_kill_bg_or_restart", 0.0) > 0:
+            pts = 3 if is_legit_domain else 8
+            score += pts
+            paths.append(f"[保活子树] 声明强行终止后台进程权限 (+{pts})")
+        if feat_dict.get("perm_boot_completed", 0.0) > 0 or feat_dict.get("behavior_boot_receiver", 0.0) > 0:
+            pts = 3 if is_legit_domain else 10
+            score += pts
+            paths.append(f"[保活子树] 声明开机静默自启权限/组件 (+{pts})")
 
-        if feat_dict.get("cross_bait_x_sms_call", 0.0) > 0 or feat_dict.get("cross_utility_x_comm_priv", 0.0) > 0:
+        # Pure-permission context lift (e.g. NATICUSdroid where has_semantic_context=0)
+        if feat_dict.get("has_semantic_context", 1.0) == 0.0:
+            if feat_dict.get("perm_read_phone_state", 0.0) > 0:
+                score += 18
+                paths.append("[设备标识子树] 声明读取设备识别码 (READ_PHONE_STATE) (+18)")
+            if feat_dict.get("perm_fine_location", 0.0) > 0 or feat_dict.get("perm_coarse_location", 0.0) > 0:
+                score += 10
+                paths.append("[定位子树] 声明位置追踪权限 (+10)")
+
+        # Cross-dimension semantic mismatch leaves
+        if feat_dict.get("cross_bait_x_sms_call", 0.0) > 0 or feat_dict.get("cross_utility_x_hijack_priv", 0.0) > 0:
             score += 16
-            paths.append(f"[交叉矛盾叶] 「{domain}」索取通信/剪贴板隐私，特征强烈冲突 (+16)")
+            paths.append(f"[交叉矛盾叶] 「{domain}」索取敏感通信/劫持权限，功能与权限严重冲突 (+16)")
         if feat_dict.get("cross_bait_x_overlay_install", 0.0) > 0:
             score += 12
-            paths.append("[交叉矛盾叶] 福利诱饵应用叠加悬浮窗/未知安装能力 (+12)")
+            paths.append("[交叉矛盾叶] 福利/清理诱饵叠加悬浮窗/安装/桌面快捷方式能力 (+12)")
+
+        if is_legit_domain and feat_dict.get("is_sideloaded", 0.0) == 0.0 and sms_cnt == 0 and feat_dict.get("perm_install_shortcut", 0.0) == 0.0:
+            score = min(score, 26)
+            paths.append(f"[领域减权] 「{domain}」属合法高权业务场景且无明显流氓特征 -> 降权防误报")
 
         if score == 0:
             minor = int(
@@ -150,7 +197,7 @@ class RuleTreeScorer(BaseRiskScorer):
             )
             if minor > 0:
                 score += min(12, minor * 4)
-                paths.append(f"[常规权限叶] 仅申请基础常规权限 (+{score})")
+                paths.append(f"[常规权限叶] 仅申请常规功能权限 (+{score})")
             else:
                 paths.append("[常规权限叶] 未见敏感越权权限 (+0)")
 
@@ -187,7 +234,7 @@ class SklearnRiskScorer(BaseRiskScorer):
         feat_dict: dict[str, float],
     ) -> ScorePrediction:
         domain = classify_domain(app_name, package_name)
-        pkg_l = package_name.lower()
+        pkg_l = (package_name or "").lower()
 
         if pkg_l.startswith("edu.hdu.silverguard"):
             return ScorePrediction(
@@ -203,14 +250,18 @@ class SklearnRiskScorer(BaseRiskScorer):
         proba = float(self.estimator.predict_proba(x)[0][1])
         score = int(round(max(0.0, min(1.0, proba)) * 100))
 
-        # Build human-readable top active contributing factors
         active_factors: list[tuple[float, str]] = []
         for fname in FEATURE_NAMES:
             val = float(feat_dict.get(fname, 0.0))
-            if val <= 0.0 or fname in ("app_name_len", "total_perm_count"):
+            if val <= 0.0 or fname in ("app_name_len", "total_perm_count", "has_semantic_context"):
                 continue
             weight = float(self.feature_importances.get(fname, 0.01))
-            active_factors.append((abs(weight) * min(val, 5.0), f"[模型特征 · {self.algorithm}] {FEATURE_LABELS_ZH.get(fname, fname)} (值={val:g}, 权重={weight:.3f})"))
+            active_factors.append(
+                (
+                    abs(weight) * min(val, 5.0),
+                    f"[模型特征 · {self.algorithm}] {FEATURE_LABELS_ZH.get(fname, fname)} (值={val:g}, 权重={weight:.3f})",
+                )
+            )
 
         active_factors.sort(key=lambda t: t[0], reverse=True)
         explanations = [txt for _, txt in active_factors[:6]]
@@ -229,40 +280,46 @@ class SklearnRiskScorer(BaseRiskScorer):
         )
 
 
-def build_sklearn_estimator(algorithm: str) -> Any:
+def build_sklearn_estimator(algorithm: str, n_samples: int = 1000) -> Any:
     if algorithm == "logistic_regression":
         return Pipeline(
             [
                 ("scaler", StandardScaler()),
-                ("clf", LogisticRegression(max_iter=1000, class_weight="balanced", random_state=42)),
+                ("clf", LogisticRegression(max_iter=1200, class_weight="balanced", random_state=42)),
             ]
         )
     if algorithm == "random_forest":
         return RandomForestClassifier(
-            n_estimators=120,
-            max_depth=8,
-            min_samples_leaf=1,
+            n_estimators=180,
+            max_depth=14,
+            min_samples_leaf=3 if n_samples >= 200 else 1,
             class_weight="balanced",
+            n_jobs=-1,
             random_state=42,
         )
     if algorithm == "gbdt":
         return GradientBoostingClassifier(
-            n_estimators=100,
-            learning_rate=0.08,
-            max_depth=3,
+            n_estimators=150,
+            learning_rate=0.06,
+            max_depth=4 if n_samples >= 200 else 3,
+            subsample=0.8 if n_samples >= 200 else 1.0,
+            min_samples_leaf=5 if n_samples >= 200 else 1,
             random_state=42,
         )
     if algorithm == "mlp":
+        use_early_stop = n_samples >= 300
         return Pipeline(
             [
                 ("scaler", StandardScaler()),
                 (
                     "clf",
                     MLPClassifier(
-                        hidden_layer_sizes=(32, 16),
+                        hidden_layer_sizes=(64, 32) if n_samples >= 200 else (32, 16),
                         activation="relu",
-                        max_iter=500,
-                        alpha=0.01,
+                        alpha=0.05,
+                        max_iter=300 if use_early_stop else 500,
+                        early_stopping=use_early_stop,
+                        n_iter_no_change=12,
                         random_state=42,
                     ),
                 ),
@@ -271,18 +328,90 @@ def build_sklearn_estimator(algorithm: str) -> Any:
     raise ValueError(f"Unsupported trainable ML algorithm: {algorithm}")
 
 
-def extract_estimator_importances(algorithm: str, estimator: Any) -> dict[str, float]:
-    """Extracts normalized feature importance dictionary for dashboard transparency."""
-    raw_weights: np.ndarray | None = None
+def resample_by_weights(
+    X: np.ndarray,
+    y: np.ndarray,
+    weights: np.ndarray,
+    random_state: int = 42,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Deterministic weighted resampling so estimators without native `sample_weight` (MLP) respect weights."""
+    if len(y) == 0:
+        return X, y
+    rng = np.random.default_rng(random_state)
+    w = np.clip(np.asarray(weights, dtype=np.float64), 1e-4, None)
+    probs = w / np.sum(w)
+    # Draw same-size weighted sample while preserving every high-weight sample at least once
+    idx = rng.choice(len(y), size=len(y), replace=True, p=probs)
+    high_w_idx = np.where(w >= 1.5)[0]
+    if len(high_w_idx) > 0:
+        idx = np.concatenate([idx, high_w_idx])
+    rng.shuffle(idx)
+    return X[idx], y[idx]
+
+
+def fit_estimator_with_weights(
+    algorithm: str,
+    X: np.ndarray,
+    y: np.ndarray,
+    weights: np.ndarray | None = None,
+    calibrate: bool = True,
+) -> Any:
+    """Fits a regularized estimator with proper sample weighting and optional Platt sigmoid calibration."""
+    n = len(y)
+    base_est = build_sklearn_estimator(algorithm, n_samples=n)
+    min_class = int(min(np.sum(y == 0), np.sum(y == 1))) if n > 0 else 0
+    w = np.ones(n, dtype=np.float64) if weights is None else np.asarray(weights, dtype=np.float64)
+
+    if algorithm == "mlp":
+        X_fit, y_fit = resample_by_weights(X, y, w, random_state=42)
+        if calibrate and n >= 200 and min_class >= 20:
+            cal = CalibratedClassifierCV(estimator=base_est, method="sigmoid", cv=3)
+            cal.fit(X_fit, y_fit)
+            return cal
+        base_est.fit(X_fit, y_fit)
+        return base_est
+
+    if calibrate and algorithm in ("random_forest", "gbdt") and n >= 200 and min_class >= 20:
+        cal = CalibratedClassifierCV(estimator=base_est, method="sigmoid", cv=3)
+        cal.fit(X, y, sample_weight=w)
+        return cal
+
+    if algorithm in ("random_forest", "gbdt"):
+        base_est.fit(X, y, sample_weight=w)
+    elif algorithm == "logistic_regression":
+        base_est.fit(X, y, clf__sample_weight=w)
+    else:
+        base_est.fit(X, y)
+    return base_est
+
+
+def _single_estimator_weights(algorithm: str, est: Any) -> np.ndarray | None:
     if algorithm == "logistic_regression":
-        clf = estimator.named_steps["clf"]
-        raw_weights = np.abs(clf.coef_[0])
-    elif algorithm in ("random_forest", "gbdt"):
-        raw_weights = np.asarray(estimator.feature_importances_, dtype=np.float64)
-    elif algorithm == "mlp":
-        clf = estimator.named_steps["clf"]
-        # First-layer L1 norm proxy for input feature salience
-        raw_weights = np.sum(np.abs(clf.coefs_[0]), axis=1)
+        clf = est.named_steps["clf"] if hasattr(est, "named_steps") else est
+        return np.abs(clf.coef_[0])
+    if algorithm in ("random_forest", "gbdt"):
+        return np.asarray(est.feature_importances_, dtype=np.float64)
+    if algorithm == "mlp":
+        clf = est.named_steps["clf"] if hasattr(est, "named_steps") else est
+        return np.sum(np.abs(clf.coefs_[0]), axis=1)
+    return None
+
+
+def extract_estimator_importances(algorithm: str, estimator: Any) -> dict[str, float]:
+    """Extracts normalized feature importance dictionary (supports raw & CalibratedClassifierCV models)."""
+    raw_weights: np.ndarray | None = None
+    if isinstance(estimator, CalibratedClassifierCV):
+        parts = []
+        for cc in getattr(estimator, "calibrated_classifiers_", []):
+            sub = getattr(cc, "estimator", None)
+            if sub is not None:
+                w = _single_estimator_weights(algorithm, sub)
+                if w is not None and len(w) == len(FEATURE_NAMES):
+                    parts.append(w)
+        if parts:
+            raw_weights = np.mean(np.vstack(parts), axis=0)
+    else:
+        raw_weights = _single_estimator_weights(algorithm, estimator)
 
     if raw_weights is None or len(raw_weights) != len(FEATURE_NAMES):
         return {k: round(1.0 / len(FEATURE_NAMES), 4) for k in FEATURE_NAMES}

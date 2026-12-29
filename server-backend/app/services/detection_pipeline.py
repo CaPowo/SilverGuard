@@ -1,7 +1,7 @@
 """
 Static App Two-Stage / Three-Zone Active-Learning Hybrid Detection Pipeline:
   1. Community Threat Intelligence short-circuit (`CONFIRMED_ROGUE` -> 0-Token)
-  2. 28-dim FeatureExtractor -> Active Pluggable ML Scorer (rule_tree / LR / RF / GBDT / MLP)
+  2. 40-dim FeatureExtractor (v2) -> Active Pluggable ML Scorer (rule_tree / LR / RF / GBDT / MLP)
   3. Three-Zone Gate (thresholds live-read from `system_configs`)
   4. Dual-Level Cache (L1 TTLStore -> L2 PostgreSQL `llm_cache`)
   5. Multi-Provider LLM Failover Pool (`llm_gateway`) with graceful Semantic Fallback
@@ -152,7 +152,7 @@ async def analyze_app_static_pipeline(
             "summary": f"阶段一({pred.algorithm})安全放行（{effective_score}分 < 阈值{t_low}，未消耗 LLM Token）",
             "mismatch_reason": (
                 f"【阶段一 {pred.algorithm} ({pred.model_version}) 本地直接放行】应用《{app_name}》归属「{pred.domain}」，"
-                f"28 维特征模型预测风险分 {effective_score} 分，低于主动学习低阈值（{t_low} 分），免除大模型调用。"
+                f"40 维特征模型预测风险分 {effective_score} 分，低于主动学习低阈值（{t_low} 分），免除大模型调用。"
             ),
             "elder_speech": f"软件“{app_name}”检测正常，可以放心使用。",
             "child_advice": "阶段一机器学习初筛低风险，无需干预。",
@@ -226,7 +226,7 @@ async def analyze_app_static_pipeline(
 
     sys_prompt = (
         "你是专注保护中国老年人手机安全的反诈与移动安全专家。"
-        "阶段一机器学习模型已提取 28 维特征并对目标应用给出可疑评分，现交由你进行阶段二语义二次确认。"
+        "阶段一机器学习模型已提取 40 维双视角特征并对目标应用给出可疑评分，现交由你进行阶段二语义二次确认。"
         "请结合应用宣称功能与敏感权限/特征贡献，判断是否存在功能-权限语义背离（若为合理通信/工具类可降级防误报）。"
         "严格只输出一个 JSON 对象："
         '{"risk_score": 0-100整数, "risk_level": "SAFE|MEDIUM|HIGH|CRITICAL", '

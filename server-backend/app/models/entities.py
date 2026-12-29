@@ -329,7 +329,7 @@ class AppFeatureSample(Base):
     __table_args__ = (
         CheckConstraint("label IN (0, 1)", name="ck_feature_sample_label"),
         CheckConstraint(
-            "label_source IN ('SEED_CORPUS', 'LLM_VERIFIED', 'ADMIN_CONFIRMED', 'USER_FEEDBACK')",
+            "label_source IN ('PUBLIC_DATASET', 'SEED_CORPUS', 'LLM_VERIFIED', 'ADMIN_CONFIRMED', 'USER_FEEDBACK')",
             name="ck_feature_sample_source",
         ),
         Index("idx_feature_samples_label_source", "label", "label_source"),
@@ -339,7 +339,7 @@ class AppFeatureSample(Base):
     sample_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     package_name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     app_name: Mapped[str] = mapped_column(String(128), nullable=False)
-    feature_schema_version: Mapped[str] = mapped_column(String(16), nullable=False, default="v1")
+    feature_schema_version: Mapped[str] = mapped_column(String(16), nullable=False, default="v2")
     feature_vector: Mapped[dict[str, float]] = mapped_column(JSONType, nullable=False, default=dict)
     raw_permissions: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
     raw_behaviors: Mapped[list[str]] = mapped_column(JSONType, nullable=False, default=list)
@@ -367,7 +367,7 @@ class MlModelVersion(Base):
     id: Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
     algorithm: Mapped[str] = mapped_column(String(32), nullable=False)
     version: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
-    feature_schema_version: Mapped[str] = mapped_column(String(16), nullable=False, default="v1")
+    feature_schema_version: Mapped[str] = mapped_column(String(16), nullable=False, default="v2")
     training_sample_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     metrics: Mapped[dict[str, Any]] = mapped_column(JSONType, nullable=False, default=dict)
     feature_importances: Mapped[dict[str, float]] = mapped_column(JSONType, nullable=False, default=dict)

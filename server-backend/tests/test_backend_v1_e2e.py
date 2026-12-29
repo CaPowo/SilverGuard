@@ -437,8 +437,11 @@ async def test_dynamic_brain_commands_ack_community_shortcircuit_and_ml_full_flo
     )
     assert short_r.json()["data"]["apps"][0]["analysis_engine"] == "community-intel (0-token)"
 
-    # Full ML paths: GET samples, POST sample, POST bulk, POST train, GET models, POST activate, POST predict-preview
-    assert (await client.get("/api/v1/admin/ml/samples?page=1&page_size=10", headers=hdr_admin)).status_code == 200
+    # Full ML paths: GET samples (v2 40-dim), POST sample, POST bulk, POST train, GET models, POST activate, POST predict-preview
+    smp_r = await client.get("/api/v1/admin/ml/samples?page=1&page_size=10", headers=hdr_admin)
+    assert smp_r.status_code == 200
+    assert smp_r.json()["data"]["summary"]["feature_dim"] == 40
+    assert smp_r.json()["data"]["summary"]["total_samples"] >= 360
     assert (
         await client.post(
             "/api/v1/admin/ml/samples",
@@ -462,7 +465,8 @@ async def test_dynamic_brain_commands_ack_community_shortcircuit_and_ml_full_flo
     assert tr.status_code == 200
 
     models = (await client.get("/api/v1/admin/ml/models", headers=hdr_admin)).json()["data"]["items"]
-    gbdt_m = next(m for m in models if m["algorithm"] == "gbdt")
+    gbdt_m = next(m for m in models if m["algorithm"] == "gbdt" and m["feature_schema_version"] == "v2")
+    assert "brier_score" in gbdt_m["metrics"] and "fpr" in gbdt_m["metrics"]
     act = await client.post(f"/api/v1/admin/ml/models/{gbdt_m['id']}/activate", headers=hdr_admin)
     assert act.status_code == 200 and act.json()["data"]["active_algorithm"] == "gbdt"
 
@@ -478,6 +482,8 @@ async def test_dynamic_brain_commands_ack_community_shortcircuit_and_ml_full_flo
         headers=hdr_admin,
     )
     assert prev.status_code == 200 and len(prev.json()["data"]["comparisons"]) == 5
+    assert prev.json()["data"]["feature_schema_version"] == "v2"
+    assert len(prev.json()["data"]["feature_vector"]) == 40
 
     # Paginated admin devices, events & audit-logs
     assert (await client.get("/api/v1/admin/devices?page=1&page_size=10", headers=hdr_admin)).status_code == 200
