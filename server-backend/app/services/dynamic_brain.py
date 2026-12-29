@@ -157,6 +157,8 @@ async def _enrich_dynamic_event(
             "analysis_engine": f"cloud-dynamic-brain+{engine_tag}",
         }
 
+    if not bool(get_policy().get("llm_fallback_on_all_failed", True)):
+        fallback["analysis_engine"] = "cloud-dynamic-brain (llm-unavailable)"
     return fallback
 
 
@@ -176,8 +178,8 @@ async def evaluate_window_telemetry(
     policy = get_policy()
     ttl_store = get_ttl_store()
 
-    # Record every window transition in backend 15s sliding window
-    history = await ttl_store.push_window_transition(str(device.id), pkg, display_name, class_name)
+    # Record every window transition in backend 12s sliding window
+    history = await ttl_store.push_window_transition(str(device.id), pkg, display_name, class_name, window_seconds=12)
     server_chain = " -> ".join(h["package_name"] for h in history[-4:])
     effective_chain = client_jump_chain.strip() or server_chain
 

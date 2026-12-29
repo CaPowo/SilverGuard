@@ -173,6 +173,7 @@ async def upload_device_app_scan(
             permissions=app_in.permissions,
             behaviors=app_in.sensitive_behaviors,
             is_sideloaded=app_in.is_sideloaded,
+            blacklist_hit=app_in.blacklist_hit,
         )
         existing = (
             await db.execute(

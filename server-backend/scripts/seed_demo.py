@@ -26,7 +26,7 @@ from app.services.bootstrap import run_startup_bootstrap
 from app.services.detection_pipeline import analyze_app_static_pipeline
 from app.services.dynamic_brain import evaluate_window_telemetry
 from app.services.intelligence import aggregate_threat_intelligence_from_audit, recalculate_device_health_score
-from app.models.entities import AppAudit
+from app.models.entities import AppAudit, MlModelVersion, SecurityEvent
 
 
 async def seed_demo() -> None:
@@ -77,13 +77,17 @@ async def seed_demo() -> None:
 
         await db.flush()
 
-        # Train all 4 ML models if only rule_tree exists
+        # Idempotently train 4 ML models ONLY if no sklearn models exist yet
         admin_u = (await db.execute(select(User).where(User.role == "ADMIN"))).scalars().first()
-        await model_registry.train_and_register_models(
-            db, ["logistic_regression", "random_forest", "gbdt", "mlp"], admin_user_id=admin_u.id if admin_u else None, auto_activate_best=True
-        )
+        trained_exists = (
+            await db.execute(select(MlModelVersion.id).where(MlModelVersion.algorithm != "rule_tree").limit(1))
+        ).scalar_one_or_none()
+        if not trained_exists:
+            await model_registry.train_and_register_models(
+                db, ["logistic_regression", "random_forest", "gbdt", "mlp"], admin_user_id=admin_u.id if admin_u else None, auto_activate_best=True
+            )
 
-        # Seed realistic scans & dynamic detections
+        # Seed realistic scans & dynamic detections (idempotent)
         sample_apps = [
             ("edu.hdu.demo.freeeggs", "免费领鸡蛋", True, ["android.permission.READ_SMS", "android.permission.READ_CALL_LOG", "android.permission.SYSTEM_ALERT_WINDOW", "android.permission.REQUEST_INSTALL_PACKAGES"], ["CLIPBOARD_ACCESS", "开机自启广播"]),
             ("com.android.calculator2", "计算器", False, [], []),
@@ -109,12 +113,16 @@ async def seed_demo() -> None:
                 await aggregate_threat_intelligence_from_audit(db, au)
             await recalculate_device_health_score(db, dev.id)
 
-        await evaluate_window_telemetry(
-            db, devices["demo-elder-001"], "edu.hdu.demo.freeeggs", "免费领鸡蛋", "Dialog", "恭喜中大奖！免费领鸡蛋 30枚土鸡蛋 立即领取 跳过(9s)"
-        )
-        await evaluate_window_telemetry(
-            db, devices["demo-elder-003"], "com.android.settings", "系统设置", "AccessibilitySettings", "无障碍服务 请开启免费领鸡蛋权限", "edu.hdu.demo.freeeggs -> com.android.settings"
-        )
+        ev1_exists = (await db.execute(select(SecurityEvent.id).where(SecurityEvent.device_id == devices["demo-elder-001"].id).limit(1))).scalar_one_or_none()
+        if not ev1_exists:
+            await evaluate_window_telemetry(
+                db, devices["demo-elder-001"], "edu.hdu.demo.freeeggs", "免费领鸡蛋", "Dialog", "恭喜中大奖！免费领鸡蛋 30枚土鸡蛋 立即领取 跳过(9s)"
+            )
+        ev3_exists = (await db.execute(select(SecurityEvent.id).where(SecurityEvent.device_id == devices["demo-elder-003"].id).limit(1))).scalar_one_or_none()
+        if not ev3_exists:
+            await evaluate_window_telemetry(
+                db, devices["demo-elder-003"], "com.android.settings", "系统设置", "AccessibilitySettings", "无障碍服务 请开启免费领鸡蛋权限", "edu.hdu.demo.freeeggs -> com.android.settings"
+            )
         await db.commit()
 
     await close_ttl_store()

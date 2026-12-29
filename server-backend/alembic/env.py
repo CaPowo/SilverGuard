@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.core.config import get_settings
 from app.core.db import Base
-import app.models.entities  # noqa: F401  Ensure all 15 models are registered on Base.metadata
+import app.models.entities  # noqa: F401  Ensure all 16 models are registered on Base.metadata
 
 config = context.config
 if config.config_file_name is not None:

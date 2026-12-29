@@ -184,7 +184,7 @@ async def change_password(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     if not verify_password(req.old_password, current_user.password_hash):
-        raise ApiError(400, "AUTH_INVALID_CREDENTIALS", "原密码不正确")
+        raise ApiError(status.HTTP_401_UNAUTHORIZED, "AUTH_INVALID_CREDENTIALS", "原密码不正确")
     current_user.password_hash = hash_password(req.new_password)
     # Revoke all existing sessions to force re-auth on other terminals
     await db.execute(

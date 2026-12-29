@@ -7,7 +7,7 @@ import time
 import uuid
 
 from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.core.db import get_session_factory
 from app.core.security import decode_access_token, sha256_hex
@@ -53,8 +53,20 @@ async def device_ws_endpoint(
 
     await ws_manager.connect_device(device_id, websocket)
     try:
+        delivered_ids: list[int] = []
         for cmd in pending_payloads:
             await websocket.send_text(json.dumps({"type": "REMOTE_COMMAND", "command": cmd}, ensure_ascii=False))
+            if cmd.get("status") == "PENDING" and cmd.get("id") is not None:
+                delivered_ids.append(int(cmd["id"]))
+
+        if delivered_ids:
+            async with factory() as db:
+                await db.execute(
+                    update(RemoteCommand)
+                    .where(RemoteCommand.id.in_(delivered_ids), RemoteCommand.status == "PENDING")
+                    .values(status="DELIVERED")
+                )
+                await db.commit()
 
         while True:
             raw = await websocket.receive_text()

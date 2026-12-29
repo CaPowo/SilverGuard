@@ -1,5 +1,5 @@
 """
-SilverGuard 15-Table Production Relational Schema (SQLAlchemy 2.0 Async).
+SilverGuard 16-Table Production Relational Schema (SQLAlchemy 2.0 Async).
 Uses PostgreSQL JSONB + native UUID in production while maintaining full dialect portability for async test suites.
 """
 from __future__ import annotations
@@ -62,7 +62,7 @@ class User(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    username: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    username: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
     phone: Mapped[str | None] = mapped_column(String(32), nullable=True, unique=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -123,7 +123,7 @@ class ElderDevice(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    device_uid: Mapped[str] = mapped_column(String(128), nullable=False, unique=True, index=True)
+    device_uid: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
     device_token_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     elder_name: Mapped[str] = mapped_column(String(64), nullable=False, default="家中长辈")
     device_model: Mapped[str] = mapped_column(String(128), nullable=False, default="Android 设备")

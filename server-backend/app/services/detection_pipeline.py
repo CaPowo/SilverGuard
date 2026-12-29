@@ -87,6 +87,7 @@ async def analyze_app_static_pipeline(
     permissions: list[str],
     behaviors: list[str],
     is_sideloaded: bool,
+    blacklist_hit: bool = False,
 ) -> dict[str, Any]:
     policy = get_policy()
     t_low = int(policy["ml_threshold_low"])
@@ -127,34 +128,40 @@ async def analyze_app_static_pipeline(
     scorer = model_registry.active_scorer
     pred = scorer.predict(app_name=app_name, package_name=package_name, feat_dict=feat_dict)
     explanations = list(pred.explanations)
+    effective_score = pred.score
+
+    # Factor in traditional local fingerprint blacklist hit if reported
+    if blacklist_hit:
+        effective_score = max(effective_score, 92)
+        explanations.append("[传统指纹黑名单命中] 本地指纹库已命中该包特征，风险分提升至极危 (≥92)")
 
     # 3. Safe Zone Fast-Pass (< T_low)
-    if pred.score < t_low:
-        explanations.append(f"[三区间路由] 阶段一得分 {pred.score} < 低阈值 {t_low} → 安全区直接放行（0 Token）")
+    if effective_score < t_low:
+        explanations.append(f"[三区间路由] 阶段一得分 {effective_score} < 低阈值 {t_low} → 安全区直接放行（0 Token）")
         return {
             "high_risk_perms": high_risk_labels,
-            "ml_score": pred.score,
+            "ml_score": effective_score,
             "ml_algorithm": pred.algorithm,
             "ml_model_version": pred.model_version,
             "feature_explanations": explanations,
             "llm_triggered": False,
             "cache_hit": False,
-            "risk_score": pred.score,
-            "risk_level": "SAFE" if pred.score < 30 else "MEDIUM",
+            "risk_score": effective_score,
+            "risk_level": "SAFE" if effective_score < 30 else "MEDIUM",
             "analysis_engine": f"{pred.algorithm}-only (0-token)",
-            "summary": f"阶段一({pred.algorithm})安全放行（{pred.score}分 < 阈值{t_low}，未消耗 LLM Token）",
+            "summary": f"阶段一({pred.algorithm})安全放行（{effective_score}分 < 阈值{t_low}，未消耗 LLM Token）",
             "mismatch_reason": (
                 f"【阶段一 {pred.algorithm} ({pred.model_version}) 本地直接放行】应用《{app_name}》归属「{pred.domain}」，"
-                f"28 维特征模型预测风险分 {pred.score} 分，低于主动学习低阈值（{t_low} 分），免除大模型调用。"
+                f"28 维特征模型预测风险分 {effective_score} 分，低于主动学习低阈值（{t_low} 分），免除大模型调用。"
             ),
             "elder_speech": f"软件“{app_name}”检测正常，可以放心使用。",
             "child_advice": "阶段一机器学习初筛低风险，无需干预。",
         }
 
     explanations.append(
-        f"[三区间路由] 阶段一得分 {pred.score} ≥ 高阈值 {t_high} → 极高危区（首次生成语义报告并缓存复用）"
-        if pred.score >= t_high
-        else f"[三区间路由] 阶段一得分 {pred.score} 落入灰区 [{t_low}, {t_high}) → 触发阶段二多平台 LLM 语义二次确认"
+        f"[三区间路由] 阶段一得分 {effective_score} ≥ 高阈值 {t_high} → 极高危区（首次生成语义报告并缓存复用）"
+        if effective_score >= t_high
+        else f"[三区间路由] 阶段一得分 {effective_score} 落入灰区 [{t_low}, {t_high}) → 触发阶段二多平台 LLM 语义二次确认"
     )
 
     # 4. Dual-Level Cache (L1 TTLStore -> L2 PostgreSQL llm_cache)
@@ -165,6 +172,7 @@ async def analyze_app_static_pipeline(
             "perms": sorted(set(permissions)),
             "behs": sorted(set(behaviors)),
             "sideload": is_sideloaded,
+            "blacklist_hit": bool(blacklist_hit),
             "stage2_enabled": bool(policy.get("llm_enable_stage2", True)),
         },
         ensure_ascii=False,
@@ -178,7 +186,7 @@ async def analyze_app_static_pipeline(
         return {
             **l1_hit,
             "high_risk_perms": high_risk_labels,
-            "ml_score": pred.score,
+            "ml_score": effective_score,
             "ml_algorithm": pred.algorithm,
             "ml_model_version": pred.model_version,
             "feature_explanations": explanations,
@@ -195,7 +203,7 @@ async def analyze_app_static_pipeline(
         return {
             **l2_row.response_json,
             "high_risk_perms": high_risk_labels,
-            "ml_score": pred.score,
+            "ml_score": effective_score,
             "ml_algorithm": pred.algorithm,
             "ml_model_version": pred.model_version,
             "feature_explanations": explanations,
@@ -203,11 +211,11 @@ async def analyze_app_static_pipeline(
             "cache_hit": True,
         }
 
-    # 5. Stage 2: Multi-Provider LLM Failover Pool (with graceful semantic fallback)
+    # 5. Stage 2: Multi-Provider LLM Failover Pool (respecting `llm_fallback_on_all_failed`)
     fallback = _build_semantic_fallback(
         app_name=app_name,
         domain=pred.domain,
-        ml_score=pred.score,
+        ml_score=effective_score,
         ml_algo=pred.algorithm,
         high_risk_labels=high_risk_labels,
         is_sideloaded=is_sideloaded,
@@ -232,8 +240,9 @@ async def analyze_app_static_pipeline(
             "app_name": app_name,
             "package_name": package_name,
             "is_sideloaded": is_sideloaded,
+            "blacklist_hit": bool(blacklist_hit),
             "stage1_algorithm": pred.algorithm,
-            "stage1_score": pred.score,
+            "stage1_score": effective_score,
             "stage1_explanations": explanations[:6],
             "sensitive_permissions": high_risk_labels,
             "detected_behaviors": behaviors,
@@ -257,7 +266,29 @@ async def analyze_app_static_pipeline(
             "child_advice": str(parsed.get("child_advice", fallback["child_advice"])),
             "analysis_engine": f"{pred.algorithm}+{engine_tag}",
         }
+        if blacklist_hit:
+            final_stage2["risk_score"] = max(final_stage2["risk_score"], 92)
+            final_stage2["risk_level"] = "CRITICAL"
         explanations.append(f"[阶段二多平台LLM] 由供应商「{provider_name}」完成语义二次确认")
+    elif not bool(policy.get("llm_fallback_on_all_failed", True)):
+        # Strict mode: fallback disabled -> preserve Stage-1 ML verdict without caching degraded output
+        explanations.append("[策略开关] 当前无可用云端 LLM 且已关闭语义兜底降级 (llm_fallback_on_all_failed=false)，保留阶段一 ML 结果")
+        return {
+            "high_risk_perms": high_risk_labels,
+            "ml_score": effective_score,
+            "ml_algorithm": pred.algorithm,
+            "ml_model_version": pred.model_version,
+            "feature_explanations": explanations,
+            "llm_triggered": False,
+            "cache_hit": False,
+            "risk_score": effective_score,
+            "risk_level": _score_to_level(effective_score),
+            "analysis_engine": f"{pred.algorithm}-only (llm-unavailable)",
+            "summary": f"阶段一({pred.algorithm})评定为 {effective_score} 分（云端 LLM 暂不可用且已关闭兜底）",
+            "mismatch_reason": f"所有启用的云端 LLM 通道不可用，且后台关闭了 llm_fallback_on_all_failed 兜底，直接保留阶段一模型评分（{effective_score} 分）。",
+            "elder_speech": f"请注意，软件“{app_name}”存在安全风险，请谨慎使用。",
+            "child_advice": "云端 LLM 通道暂不可用，请检查后台多平台 LLM 供应商配置与余额。",
+        }
 
     db.add(
         LlmCache(
@@ -290,7 +321,7 @@ async def analyze_app_static_pipeline(
     return {
         **final_stage2,
         "high_risk_perms": high_risk_labels,
-        "ml_score": pred.score,
+        "ml_score": effective_score,
         "ml_algorithm": pred.algorithm,
         "ml_model_version": pred.model_version,
         "feature_explanations": explanations,

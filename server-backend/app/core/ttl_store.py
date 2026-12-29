@@ -139,9 +139,9 @@ class BaseTTLStore(ABC):
         package_name: str,
         app_name: str,
         class_name: str,
-        window_seconds: int = 15,
+        window_seconds: int = 12,
     ) -> list[dict[str, Any]]:
-        """Maintains a backend sliding window of recent foreground app transitions per elder device."""
+        """Maintains a backend 12s sliding window of recent foreground app transitions per elder device."""
         key = f"sg:win_hist:{device_id}"
         now = time.time()
         raw = await self.get_str(key)

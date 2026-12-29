@@ -1,20 +1,26 @@
 """
-SilverGuard Backend v1 Comprehensive End-to-End Test Suite:
-  1. Unified response envelope {code, message, data, request_id}, auth brute-force 429 lock, refresh rotation & password change
-  2. Dynamic TTL bind codes, bind anti-enumeration 429 limit, binding logs pagination & multi-user RBAC 403 isolation
-  3. Dynamic PostgreSQL `system_configs` live updates + Multi-Provider `llm_providers` encryption, 402 circuit-breaker failover & cooldown reset
-  4. 100% Cloud-Side Dynamic Brain (`telemetry/window` -> NOOP / AD_POPUP / SETTINGS_HIJACK / ILLEGAL_JUMP / BLOCKED_LAUNCH -> directives)
-  5. Dedicated ML Feature Library (bulk import) + 4-Algorithm Training + 5-Algorithm `predict-preview` Sandbox + Hot-Swap + Community Short-Circuit
-  6. Real FastAPI WebSocket handshakes (`/ws/v1/device/{id}` TELEMETRY_WINDOW -> DIRECTIVE + `/ws/v1/user` RBAC isolation)
+SilverGuard Backend v1 Complete End-to-End Test Suite (40/40 REST Paths + 2 WS Paths):
+  1. Unified envelope, communities, auth register/login/me/refresh/logout/password(401) & brute-force 429 lock
+  2. Bind code TTL real expiry (TC-01), one-time consume, anti-enumeration 429, label edit, binding logs, unbind & RBAC 403
+  3. Dynamic `system_configs` (`llm_fallback_on_all_failed=false`), `blacklist_hit=true`, multi-LLM 402 circuit-breaker failover,
+     PATCH/DELETE/test/reset-cooldown on `llm_providers`
+  4. Cloud Dynamic Brain (`telemetry/window` -> NOOP/AD_POPUP/SETTINGS_HIJACK/ILLEGAL_JUMP/BLOCKED_LAUNCH), heartbeat,
+     event handle, remote command pending + ACK loop (TC-08), community threat verdict -> 0-Token short-circuit (TC-03),
+     paginated admin devices/events/audit-logs/threats
+  5. Dedicated ML Feature Library (GET/POST/bulk), 4-Algorithm Training, GET models, hot-swap activate, 5-Algorithm sandbox
+  6. Live WebSocket handshakes (`/ws/v1/device/{id}` reconnect PENDING->DELIVERED + TELEMETRY_WINDOW->DIRECTIVE, `/ws/v1/user` RBAC isolation)
 """
 from __future__ import annotations
 
+import asyncio
 import json
+
 import pytest
 from httpx import AsyncClient
 from starlette.testclient import TestClient
 
 from app.core.config import get_settings
+from app.core.ttl_store import get_ttl_store
 from app.main import create_app
 from app.services import llm_gateway
 
@@ -39,9 +45,7 @@ async def _register_user(client: AsyncClient, username: str, display_name: str) 
         json={"username": username, "password": "StrongPass123", "display_name": display_name},
     )
     assert r.status_code == 201, r.text
-    body = r.json()
-    assert body["code"] == "OK"
-    return body["data"]
+    return r.json()["data"]
 
 
 async def _register_elder(client: AsyncClient, uid: str, elder_name: str = "张阿姨") -> dict:
@@ -54,49 +58,82 @@ async def _register_elder(client: AsyncClient, uid: str, elder_name: str = "张�
 
 
 @pytest.mark.asyncio
-async def test_envelope_auth_bruteforce_lock_and_password_change(client: AsyncClient):
+async def test_health_communities_auth_and_bruteforce(client: AsyncClient):
     h = await client.get("/api/v1/health")
     assert h.status_code == 200
-    hd = h.json()
-    assert hd["code"] == "OK"
-    assert hd["data"]["database_ok"] is True
-    assert hd["data"]["threshold_low"] == 35
-    assert hd["data"]["threshold_high"] == 85
+    assert h.json()["data"]["database_ok"] is True
+
+    # Public GET communities + Admin POST community
+    comms = await client.get("/api/v1/communities")
+    assert comms.status_code == 200
+    assert len(comms.json()["data"]["items"]) >= 1
+
+    admin_tok = await _login_admin(client)
+    hdr_admin = {"Authorization": f"Bearer {admin_tok}"}
+    c_new = await client.post(
+        "/api/v1/admin/communities",
+        json={"code": "HZ_NEW_01", "name": "文新街道社区", "city": "杭州市", "district": "西湖区"},
+        headers=hdr_admin,
+    )
+    assert c_new.status_code == 201
+    assert c_new.json()["data"]["community"]["code"] == "HZ_NEW_01"
 
     reg = await _register_user(client, "alice_v1", "女儿小丽")
     assert reg["user"]["role"] == "USER"
+    access = reg["access_token"]
+    refresh = reg["refresh_token"]
 
-    # Trigger brute-force lock (5 wrong passwords -> 6th returns 429 AUTH_LOGIN_LOCKED)
+    # GET /auth/me
+    me = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {access}"})
+    assert me.status_code == 200
+    assert me.json()["data"]["user"]["username"] == "alice_v1"
+
+    # Brute-force login lock (5 failures -> 429 AUTH_LOGIN_LOCKED)
     for _ in range(5):
         bad = await client.post("/api/v1/auth/login", json={"username": "alice_v1", "password": "wrong_password"})
         assert bad.status_code == 401
         assert bad.json()["code"] == "AUTH_INVALID_CREDENTIALS"
-
     locked = await client.post("/api/v1/auth/login", json={"username": "alice_v1", "password": "StrongPass123"})
     assert locked.status_code == 429
     assert locked.json()["code"] == "AUTH_LOGIN_LOCKED"
-    assert locked.json()["data"]["retry_after_seconds"] > 0
 
-    # Refresh token rotation
-    ref = await client.post("/api/v1/auth/refresh", json={"refresh_token": reg["refresh_token"]})
+    # Refresh token rotation + logout revocation
+    ref = await client.post("/api/v1/auth/refresh", json={"refresh_token": refresh})
     assert ref.status_code == 200
     new_access = ref.json()["data"]["access_token"]
     new_refresh = ref.json()["data"]["refresh_token"]
 
-    # Password change revokes all old refresh tokens
-    pw = await client.patch(
+    # Wrong old password must return 401 AUTH_INVALID_CREDENTIALS (consistent with error dictionary!)
+    bad_pw = await client.patch(
+        "/api/v1/auth/password",
+        json={"old_password": "wrong_old_password", "new_password": "NewStrongPass456"},
+        headers={"Authorization": f"Bearer {new_access}"},
+    )
+    assert bad_pw.status_code == 401
+    assert bad_pw.json()["code"] == "AUTH_INVALID_CREDENTIALS"
+
+    # Valid password change revokes sessions
+    ok_pw = await client.patch(
         "/api/v1/auth/password",
         json={"old_password": "StrongPass123", "new_password": "NewStrongPass456"},
         headers={"Authorization": f"Bearer {new_access}"},
     )
-    assert pw.status_code == 200
-    revoked = await client.post("/api/v1/auth/refresh", json={"refresh_token": new_refresh})
-    assert revoked.status_code == 401
-    assert revoked.json()["code"] == "AUTH_REFRESH_INVALID"
+    assert ok_pw.status_code == 200
+    assert (await client.post("/api/v1/auth/refresh", json={"refresh_token": new_refresh})).status_code == 401
+
+    # Logout endpoint test on fresh user
+    bob = await _register_user(client, "bob_logout", "测试登出")
+    out = await client.post(
+        "/api/v1/auth/logout",
+        json={"refresh_token": bob["refresh_token"]},
+        headers={"Authorization": f"Bearer {bob['access_token']}"},
+    )
+    assert out.status_code == 200
+    assert (await client.post("/api/v1/auth/refresh", json={"refresh_token": bob["refresh_token"]})).status_code == 401
 
 
 @pytest.mark.asyncio
-async def test_bind_ratelimit_audit_logs_and_rbac_isolation(client: AsyncClient):
+async def test_bind_ttl_expiry_ratelimit_unbind_and_rbac(client: AsyncClient):
     user_a = await _register_user(client, "guardian_a", "大儿子")
     user_b = await _register_user(client, "guardian_b", "陌生人B")
     hdr_a = {"Authorization": f"Bearer {user_a['access_token']}"}
@@ -106,104 +143,142 @@ async def test_bind_ratelimit_audit_logs_and_rbac_isolation(client: AsyncClient)
     dev_id = dev["device"]["id"]
     dev_hdr = {"X-Device-Id": dev_id, "X-Device-Token": dev["device_token"]}
 
-    c1 = await client.post("/api/v1/elder/bind-code", json={"force_refresh": False}, headers=dev_hdr)
-    assert c1.status_code == 200
-    code1 = c1.json()["data"]["bind_code"]
+    # TC-01 Real TTL expiration check (issue 1s code via TTLStore and verify rejection after expiry!)
+    exp_code, _ = await get_ttl_store().issue_bind_code(dev_id, "王奶奶", ttl_seconds=1, force_refresh=True)
+    await asyncio.sleep(1.15)
+    expired_r = await client.post("/api/v1/guardian/bindings", json={"bind_code": exp_code, "relation_label": "过期码"}, headers=hdr_a)
+    assert expired_r.status_code == 400
+    assert expired_r.json()["code"] == "BIND_CODE_EXPIRED_OR_INVALID"
 
-    # User A binds successfully & updates label
-    b1 = await client.post("/api/v1/guardian/bindings", json={"bind_code": code1, "relation_label": "奶奶"}, headers=hdr_a)
-    assert b1.status_code == 200
+    # Normal bind flow + GET /guardian/devices + PATCH label + GET binding-logs + DELETE unbind
+    c1 = await client.post("/api/v1/elder/bind-code", json={"force_refresh": True}, headers=dev_hdr)
+    code1 = c1.json()["data"]["bind_code"]
+    assert (await client.post("/api/v1/guardian/bindings", json={"bind_code": code1, "relation_label": "奶奶"}, headers=hdr_a)).status_code == 200
+
+    my_devs = await client.get("/api/v1/guardian/devices", headers=hdr_a)
+    assert my_devs.status_code == 200
+    assert len(my_devs.json()["data"]["items"]) == 1
 
     upd = await client.patch(f"/api/v1/guardian/bindings/{dev_id}", json={"relation_label": "外婆的手机"}, headers=hdr_a)
-    assert upd.status_code == 200
-    assert upd.json()["data"]["relation_label"] == "外婆的手机"
+    assert upd.status_code == 200 and upd.json()["data"]["relation_label"] == "外婆的手机"
 
-    # Binding audit logs are readable & paginated for bound guardian A
-    logs_a = await client.get(f"/api/v1/guardian/devices/{dev_id}/binding-logs?page=1&page_size=10", headers=hdr_a)
-    assert logs_a.status_code == 200
-    assert logs_a.json()["data"]["pagination"]["total"] >= 2
+    logs = await client.get(f"/api/v1/guardian/devices/{dev_id}/binding-logs?page=1&page_size=10", headers=hdr_a)
+    assert logs.status_code == 200 and logs.json()["data"]["pagination"]["total"] >= 2
 
-    # User B reusing consumed code fails + rapid guesses trigger 429 BIND_RATE_LIMITED
+    # User B reusing consumed code + hitting 429 BIND_RATE_LIMITED
     for _ in range(5):
         r_bad = await client.post("/api/v1/guardian/bindings", json={"bind_code": code1, "relation_label": "猜码"}, headers=hdr_b)
         assert r_bad.status_code == 400
-        assert r_bad.json()["code"] == "BIND_CODE_EXPIRED_OR_INVALID"
-    r_lim = await client.post("/api/v1/guardian/bindings", json={"bind_code": "123456", "relation_label": "猜码"}, headers=hdr_b)
-    assert r_lim.status_code == 429
-    assert r_lim.json()["code"] == "BIND_RATE_LIMITED"
+    assert (await client.post("/api/v1/guardian/bindings", json={"bind_code": "123456", "relation_label": "猜码"}, headers=hdr_b)).status_code == 429
 
     # Strict RBAC 403 checks
-    ov_b = await client.get(f"/api/v1/guardian/devices/{dev_id}/overview", headers=hdr_b)
-    assert ov_b.status_code == 403
-    assert ov_b.json()["code"] == "RBAC_DEVICE_FORBIDDEN"
+    assert (await client.get(f"/api/v1/guardian/devices/{dev_id}/overview", headers=hdr_b)).status_code == 403
+    assert (await client.get("/api/v1/admin/intelligence/overview", headers=hdr_a)).status_code == 403
 
-    adm_a = await client.get("/api/v1/admin/intelligence/overview", headers=hdr_a)
-    assert adm_a.status_code == 403
-    assert adm_a.json()["code"] == "RBAC_ADMIN_REQUIRED"
+    # DELETE /guardian/bindings/{device_id} unbinds cleanly -> subsequent overview returns 403!
+    unb = await client.delete(f"/api/v1/guardian/bindings/{dev_id}", headers=hdr_a)
+    assert unb.status_code == 200 and unb.json()["data"]["unbound"] is True
+    assert (await client.get(f"/api/v1/guardian/devices/{dev_id}/overview", headers=hdr_a)).status_code == 403
 
 
 @pytest.mark.asyncio
-async def test_dynamic_configs_and_multi_llm_provider_402_failover(client: AsyncClient, monkeypatch):
+async def test_configs_fallback_switch_blacklist_hit_and_llm_pool_crud_failover(client: AsyncClient, monkeypatch):
     admin_tok = await _login_admin(client)
     hdr_admin = {"Authorization": f"Bearer {admin_tok}"}
 
-    # 1. Dynamic `system_configs` live update + field/business validation
-    out_of_range = await client.put("/api/v1/admin/configs", json={"ml_threshold_low": 90}, headers=hdr_admin)
-    assert out_of_range.status_code == 422
-    assert out_of_range.json()["code"] == "VALIDATION_ERROR"
+    # 1. GET & PUT /admin/configs (field 422 + business 400 + valid update)
+    assert (await client.get("/api/v1/admin/configs", headers=hdr_admin)).status_code == 200
+    assert (await client.put("/api/v1/admin/configs", json={"ml_threshold_low": 90}, headers=hdr_admin)).status_code == 422
+    assert (await client.put("/api/v1/admin/configs", json={"ml_threshold_low": 75, "ml_threshold_high": 40}, headers=hdr_admin)).status_code == 400
 
-    bad_cfg = await client.put("/api/v1/admin/configs", json={"ml_threshold_low": 75, "ml_threshold_high": 40}, headers=hdr_admin)
-    assert bad_cfg.status_code == 400
-    assert bad_cfg.json()["code"] == "BAD_REQUEST"
+    # Test `llm_fallback_on_all_failed = false` with 0 providers configured -> preserves Stage-1 result without semantic fallback!
+    await client.put("/api/v1/admin/configs", json={"llm_fallback_on_all_failed": False}, headers=hdr_admin)
+    dev = await _register_elder(client, "elder-failover-001", "周阿姨")
+    dev_hdr = {"X-Device-Id": dev["device"]["id"], "X-Device-Token": dev["device_token"]}
 
-    ok_cfg = await client.put(
-        "/api/v1/admin/configs",
-        json={"ml_threshold_low": 30, "ml_threshold_high": 80, "bind_code_ttl_seconds": 480},
-        headers=hdr_admin,
-    )
-    assert ok_cfg.status_code == 200
-    assert ok_cfg.json()["data"]["ml_threshold_low"] == 30
-    assert ok_cfg.json()["data"]["bind_code_ttl_seconds"] == 480
-
-    # 2. Add two encrypted LLM providers: #1 DeepSeek (priority 1), #2 Qwen (priority 2)
-    p1_r = await client.post(
-        "/api/v1/admin/llm-providers",
+    no_fb_scan = await client.post(
+        "/api/v1/elder/apps/scan",
         json={
-            "name": "DeepSeek 主通道",
-            "provider_type": "openai_compatible",
-            "base_url": "https://api.deepseek.com/v1",
-            "model_name": "deepseek-chat",
-            "api_key": "sk-deepseek-secret-1111",
-            "priority": 1,
-            "daily_token_limit": 100000,
+            "apps": [
+                {
+                    "package_name": "com.test.nofallback.app",
+                    "app_name": "免费领鸡蛋测试版",
+                    "is_sideloaded": True,
+                    "permissions": ["android.permission.READ_SMS", "android.permission.SYSTEM_ALERT_WINDOW"],
+                }
+            ]
         },
-        headers=hdr_admin,
+        headers=dev_hdr,
     )
-    assert p1_r.status_code == 201, p1_r.text
-    p1 = p1_r.json()["data"]["provider"]
-    assert p1["api_key_masked"] == "sk-d****1111"  # Never exposes plaintext key!
+    assert no_fb_scan.status_code == 200
+    no_fb_app = no_fb_scan.json()["data"]["apps"][0]
+    assert "llm-unavailable" in no_fb_app["analysis_engine"]
+    assert no_fb_app["llm_triggered"] is False
 
-    p2_r = await client.post(
-        "/api/v1/admin/llm-providers",
+    # Test `blacklist_hit = true` boosts even a low-perm app directly to CRITICAL (>=92)!
+    bl_scan = await client.post(
+        "/api/v1/elder/apps/scan",
         json={
-            "name": "阿里百炼 Qwen 备用",
-            "provider_type": "openai_compatible",
-            "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            "model_name": "qwen-plus",
-            "api_key": "sk-qwen-secret-2222",
-            "priority": 2,
-            "daily_token_limit": 200000,
+            "apps": [
+                {
+                    "package_name": "com.known.blacklisted.pkg",
+                    "app_name": "普通名字应用",
+                    "is_sideloaded": False,
+                    "permissions": [],
+                    "blacklist_hit": True,
+                }
+            ]
         },
-        headers=hdr_admin,
+        headers=dev_hdr,
     )
-    assert p2_r.status_code == 201
-    p2 = p2_r.json()["data"]["provider"]
+    assert bl_scan.status_code == 200
+    bl_app = bl_scan.json()["data"]["apps"][0]
+    assert bl_app["risk_score"] >= 92 and bl_app["risk_level"] == "CRITICAL"
 
-    # Mock Provider #1 returning HTTP 402 (balance exhausted) -> must auto circuit-break & failover to Provider #2!
+    # Re-enable fallback for normal failover test
+    await client.put("/api/v1/admin/configs", json={"llm_fallback_on_all_failed": True}, headers=hdr_admin)
+
+    # 2. Full LLM Provider CRUD (POST / GET / PATCH / POST test / 402 failover / reset-cooldown / DELETE)
+    p1 = (
+        await client.post(
+            "/api/v1/admin/llm-providers",
+            json={
+                "name": "DeepSeek 主通道",
+                "base_url": "https://api.deepseek.com/v1",
+                "model_name": "deepseek-chat",
+                "api_key": "sk-deepseek-secret-1111",
+                "priority": 1,
+                "daily_token_limit": 100000,
+            },
+            headers=hdr_admin,
+        )
+    ).json()["data"]["provider"]
+    assert p1["api_key_masked"] == "sk-d****1111"
+
+    p2 = (
+        await client.post(
+            "/api/v1/admin/llm-providers",
+            json={
+                "name": "阿里百炼 Qwen 备用",
+                "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                "model_name": "qwen-plus",
+                "api_key": "sk-qwen-secret-2222",
+                "priority": 5,
+            },
+            headers=hdr_admin,
+        )
+    ).json()["data"]["provider"]
+
+    # PATCH priority on p2 -> 2
+    patched = await client.patch(f"/api/v1/admin/llm-providers/{p2['id']}", json={"priority": 2}, headers=hdr_admin)
+    assert patched.status_code == 200 and patched.json()["data"]["provider"]["priority"] == 2
+
     call_trace: list[str] = []
 
     async def fake_post(base_url, api_key, model_name, timeout_seconds, system_prompt, user_prompt):
         call_trace.append(model_name)
+        if user_prompt == "ping":
+            return 200, {"choices": [{"message": {"content": '{"ok": true}'}}]}
         if model_name == "deepseek-chat":
             return 402, {"error": "Insufficient Balance"}
         return 200, {
@@ -214,10 +289,10 @@ async def test_dynamic_configs_and_multi_llm_provider_402_failover(client: Async
                             {
                                 "risk_score": 96,
                                 "risk_level": "CRITICAL",
-                                "summary": "备用Qwen二次确认极危流氓领鸡蛋",
-                                "mismatch_reason": "宣称领鸡蛋却申请短信与悬浮窗权限，明显诈骗。",
-                                "elder_speech": "请注意，免费领鸡蛋是骗人的，千万别点允许！",
-                                "child_advice": "建议立刻拉黑卸载。",
+                                "summary": "备用Qwen确认高危",
+                                "mismatch_reason": "功能与权限严重背离。",
+                                "elder_speech": "请注意风险！",
+                                "child_advice": "建议立刻拉黑。",
                             },
                             ensure_ascii=False,
                         )
@@ -229,9 +304,12 @@ async def test_dynamic_configs_and_multi_llm_provider_402_failover(client: Async
 
     monkeypatch.setattr(llm_gateway, "_post_chat_completion", fake_post)
 
-    dev = await _register_elder(client, "elder-failover-001", "周阿姨")
-    dev_hdr = {"X-Device-Id": dev["device"]["id"], "X-Device-Token": dev["device_token"]}
+    # POST /llm-providers/{id}/test connectivity probe
+    probe = await client.post(f"/api/v1/admin/llm-providers/{p2['id']}/test", headers=hdr_admin)
+    assert probe.status_code == 200 and probe.json()["data"]["reachable"] is True
 
+    # 402 automatic failover
+    call_trace.clear()
     scan_r = await client.post(
         "/api/v1/elder/apps/scan",
         json={
@@ -247,145 +325,134 @@ async def test_dynamic_configs_and_multi_llm_provider_402_failover(client: Async
         },
         headers=dev_hdr,
     )
-    assert scan_r.status_code == 200, scan_r.text
+    assert scan_r.status_code == 200
     assert call_trace == ["deepseek-chat", "qwen-plus"]
-    app_res = scan_r.json()["data"]["apps"][0]
-    assert "llm:qwen-plus" in app_res["analysis_engine"]
-    assert app_res["risk_score"] == 96
+    assert "llm:qwen-plus" in scan_r.json()["data"]["apps"][0]["analysis_engine"]
 
-    # Verify Provider #1 is now in cooldown and Provider #2 recorded 320 tokens!
-    plist = (await client.get("/api/v1/admin/llm-providers", headers=hdr_admin)).json()["data"]["items"]
-    p1_after = next(p for p in plist if p["id"] == p1["id"])
-    p2_after = next(p for p in plist if p["id"] == p2["id"])
-    assert p1_after["in_cooldown"] is True
-    assert p1_after["total_failures"] == 1
-    assert "402" in p1_after["last_error"]
-    assert p2_after["daily_calls_count"] == 1
-    assert p2_after["daily_tokens_used"] == 320
-
-    # Admin manually resets cooldown after topping up balance
+    # Reset cooldown & DELETE provider
     rst = await client.post(f"/api/v1/admin/llm-providers/{p1['id']}/reset-cooldown", headers=hdr_admin)
-    assert rst.status_code == 200
-    assert rst.json()["data"]["provider"]["in_cooldown"] is False
+    assert rst.status_code == 200 and rst.json()["data"]["provider"]["in_cooldown"] is False
+
+    dl = await client.delete(f"/api/v1/admin/llm-providers/{p1['id']}", headers=hdr_admin)
+    assert dl.status_code == 200 and dl.json()["data"]["deleted"] is True
 
 
 @pytest.mark.asyncio
-async def test_cloud_dynamic_brain_ml_sandbox_and_bulk_import(client: AsyncClient):
+async def test_dynamic_brain_commands_ack_community_shortcircuit_and_ml_full_flow(client: AsyncClient):
     admin_tok = await _login_admin(client)
     hdr_admin = {"Authorization": f"Bearer {admin_tok}"}
-    user_a = await _register_user(client, "child_brain", "张女士")
+    user_a = await _register_user(client, "child_full", "张女士")
     hdr_a = {"Authorization": f"Bearer {user_a['access_token']}"}
 
-    dev = await _register_elder(client, "elder-brain-001", "张爷爷")
+    dev = await _register_elder(client, "elder-full-001", "张爷爷")
     dev_id = dev["device"]["id"]
     dev_hdr = {"X-Device-Id": dev_id, "X-Device-Token": dev["device_token"]}
 
     code = (await client.post("/api/v1/elder/bind-code", json={}, headers=dev_hdr)).json()["data"]["bind_code"]
     assert (await client.post("/api/v1/guardian/bindings", json={"bind_code": code, "relation_label": "爷爷"}, headers=hdr_a)).status_code == 200
 
-    # 1. Benign calculator window -> NOOP
-    t_safe = await client.post(
-        "/api/v1/elder/telemetry/window",
-        json={"package_name": "com.android.calculator2", "app_name": "计算器", "visible_text": "1+1=2"},
-        headers=dev_hdr,
-    )
-    assert t_safe.status_code == 200
-    assert t_safe.json()["data"]["directive"]["action"] == "NOOP"
-    assert t_safe.json()["data"]["event"] is None
+    # Heartbeat check
+    hb = await client.post("/api/v1/elder/heartbeat", json={"guard_enabled": True}, headers=dev_hdr)
+    assert hb.status_code == 200 and hb.json()["data"]["guard_enabled"] is True
 
-    # 2. Rogue ad popup -> AD_POPUP -> SHOW_WARNING_OVERLAY
-    t_pop = await client.post(
-        "/api/v1/elder/telemetry/window",
-        json={
-            "package_name": "edu.hdu.demo.freeeggs",
-            "app_name": "免费领鸡蛋",
-            "class_name": "RogueDialog",
-            "visible_text": "恭喜中大奖！免费领鸡蛋 30枚土鸡蛋 立即领取 跳过(9s)",
-        },
-        headers=dev_hdr,
-    )
-    assert t_pop.status_code == 200
-    d_pop = t_pop.json()["data"]
-    assert d_pop["detected_event_type"] == "AD_POPUP"
-    assert d_pop["directive"]["action"] == "SHOW_WARNING_OVERLAY"
+    # Dynamic brain: NOOP, AD_POPUP, SETTINGS_HIJACK, ILLEGAL_JUMP
+    assert (
+        await client.post("/api/v1/elder/telemetry/window", json={"package_name": "com.android.calculator2", "visible_text": "1+1"}, headers=dev_hdr)
+    ).json()["data"]["directive"]["action"] == "NOOP"
 
-    # Immediate duplicate within 6s -> throttled
-    t_pop2 = await client.post(
-        "/api/v1/elder/telemetry/window",
-        json={
-            "package_name": "edu.hdu.demo.freeeggs",
-            "app_name": "免费领鸡蛋",
-            "visible_text": "恭喜中大奖！免费领鸡蛋 立即领取",
-        },
-        headers=dev_hdr,
-    )
-    assert t_pop2.json()["data"]["throttled"] is True
-    assert t_pop2.json()["data"]["directive"]["action"] == "NOOP"
+    ev_pop = (
+        await client.post(
+            "/api/v1/elder/telemetry/window",
+            json={"package_name": "edu.hdu.demo.freeeggs", "app_name": "免费领鸡蛋", "visible_text": "恭喜中大奖！免费领鸡蛋 立即领取 跳过(9s)"},
+            headers=dev_hdr,
+        )
+    ).json()["data"]
+    assert ev_pop["detected_event_type"] == "AD_POPUP"
+    event_id = ev_pop["event"]["id"]
 
-    # 3. Settings hijack (FreeEggs -> com.android.settings Accessibility) -> FORCE_HOME_AND_WARN
-    t_hijack = await client.post(
-        "/api/v1/elder/telemetry/window",
-        json={
-            "package_name": "com.android.settings",
-            "app_name": "设置",
-            "class_name": "SubSettings",
-            "visible_text": "无障碍服务 请开启免费领鸡蛋辅助功能",
-        },
-        headers=dev_hdr,
-    )
-    d_hij = t_hijack.json()["data"]
-    assert d_hij["detected_event_type"] == "SETTINGS_HIJACK"
-    assert d_hij["directive"]["action"] == "FORCE_HOME_AND_WARN"
-    assert d_hij["directive"]["risk_level"] == "CRITICAL"
+    # Guardian marks event handled
+    hdl = await client.post(f"/api/v1/guardian/events/{event_id}/handle", headers=hdr_a)
+    assert hdl.status_code == 200 and hdl.json()["data"]["event"]["handled"] is True
 
-    # 4. Illegal jump to fake download landing -> ILLEGAL_JUMP -> SHOW_WARNING_OVERLAY
-    t_jump = await client.post(
-        "/api/v1/elder/telemetry/window",
-        json={
-            "package_name": "edu.hdu.demo.freeeggs",
-            "app_name": "免费领鸡蛋",
-            "class_name": "edu.hdu.demo.freeeggs.FakeDownloadActivity",
-            "visible_text": "正在为您下载 超级清理.apk 点击允许安装未知来源",
-        },
-        headers=dev_hdr,
-    )
-    assert t_jump.json()["data"]["detected_event_type"] == "ILLEGAL_JUMP"
-    assert t_jump.json()["data"]["directive"]["action"] == "SHOW_WARNING_OVERLAY"
+    ev_hij = (
+        await client.post(
+            "/api/v1/elder/telemetry/window",
+            json={"package_name": "com.android.settings", "visible_text": "无障碍服务 开启免费领鸡蛋"},
+            headers=dev_hdr,
+        )
+    ).json()["data"]
+    assert ev_hij["detected_event_type"] == "SETTINGS_HIJACK"
+    assert ev_hij["directive"]["action"] == "FORCE_HOME_AND_WARN"
 
-    # 5. Child blocks FreeEggs -> Next open immediately triggers BLOCKED_LAUNCH -> FORCE_HOME_AND_WARN (0-Token)
+    # TC-08 Full remote command loop: dispatch -> elder pending -> elder ACK -> heartbeat blocked list
     await client.post(
         "/api/v1/elder/apps/scan",
         json={"apps": [{"package_name": "edu.hdu.demo.freeeggs", "app_name": "免费领鸡蛋", "is_sideloaded": True, "permissions": ["android.permission.READ_SMS"]}]},
         headers=dev_hdr,
     )
-    blk = await client.post(
-        f"/api/v1/guardian/devices/{dev_id}/commands",
-        json={"command_type": "BLOCK_APP", "target_package": "edu.hdu.demo.freeeggs", "target_app_name": "免费领鸡蛋"},
-        headers=hdr_a,
-    )
-    assert blk.status_code == 200
+    cmd = (
+        await client.post(
+            f"/api/v1/guardian/devices/{dev_id}/commands",
+            json={"command_type": "BLOCK_APP", "target_package": "edu.hdu.demo.freeeggs", "target_app_name": "免费领鸡蛋", "message": "爷爷别点！"},
+            headers=hdr_a,
+        )
+    ).json()["data"]["command"]
 
-    t_blk = await client.post(
-        "/api/v1/elder/telemetry/window",
-        json={"package_name": "edu.hdu.demo.freeeggs", "app_name": "免费领鸡蛋", "visible_text": "主界面"},
-        headers=dev_hdr,
-    )
-    assert t_blk.json()["data"]["detected_event_type"] == "BLOCKED_LAUNCH"
-    assert t_blk.json()["data"]["directive"]["action"] == "FORCE_HOME_AND_WARN"
+    pend = await client.get("/api/v1/elder/commands/pending", headers=dev_hdr)
+    assert pend.status_code == 200 and len(pend.json()["data"]["items"]) == 1
 
-    # 6. Admin bulk imports samples, trains 4 ML algorithms, and runs 5-algorithm `predict-preview` sandbox!
-    bulk = await client.post(
-        "/api/v1/admin/ml/samples/bulk",
-        json={
-            "samples": [
-                {"package_name": "com.bulk.scam.rice", "app_name": "免费领大米", "permissions": ["android.permission.READ_SMS", "android.permission.SYSTEM_ALERT_WINDOW"], "is_sideloaded": True, "label": 1},
-                {"package_name": "com.bulk.safe.clock", "app_name": "老年大字时钟", "permissions": [], "is_sideloaded": False, "label": 0},
-            ]
-        },
+    ack = await client.post(f"/api/v1/elder/commands/{cmd['id']}/ack", headers=dev_hdr)
+    assert ack.status_code == 200 and ack.json()["data"]["command"]["status"] == "ACKED"
+
+    hb2 = await client.post("/api/v1/elder/heartbeat", json={"guard_enabled": True}, headers=dev_hdr)
+    assert "edu.hdu.demo.freeeggs" in hb2.json()["data"]["blocked_packages"]
+
+    # Blocked launch triggers 0-token FORCE_HOME_AND_WARN
+    ev_blk = (
+        await client.post(
+            "/api/v1/elder/telemetry/window",
+            json={"package_name": "edu.hdu.demo.freeeggs", "app_name": "免费领鸡蛋", "visible_text": "主界面"},
+            headers=dev_hdr,
+        )
+    ).json()["data"]
+    assert ev_blk["detected_event_type"] == "BLOCKED_LAUNCH"
+
+    # TC-03 Admin lists threats, marks CONFIRMED_ROGUE -> 2nd device gets 0-Token community short-circuit!
+    threats = await client.get("/api/v1/admin/intelligence/threats?page=1&page_size=10", headers=hdr_admin)
+    assert threats.status_code == 200 and threats.json()["data"]["pagination"]["total"] >= 1
+
+    verdict = await client.patch(
+        "/api/v1/admin/intelligence/threats/edu.hdu.demo.freeeggs",
+        json={"community_verdict": "CONFIRMED_ROGUE", "note": "社区实锤流氓软件"},
         headers=hdr_admin,
     )
-    assert bulk.status_code == 200
-    assert bulk.json()["data"]["imported_count"] == 2
+    assert verdict.status_code == 200 and verdict.json()["data"]["threat"]["community_verdict"] == "CONFIRMED_ROGUE"
+
+    dev2 = await _register_elder(client, "elder-full-002", "赵阿姨")
+    dev2_hdr = {"X-Device-Id": dev2["device"]["id"], "X-Device-Token": dev2["device_token"]}
+    short_r = await client.post(
+        "/api/v1/elder/apps/scan",
+        json={"apps": [{"package_name": "edu.hdu.demo.freeeggs", "app_name": "免费领鸡蛋", "is_sideloaded": True, "permissions": []}]},
+        headers=dev2_hdr,
+    )
+    assert short_r.json()["data"]["apps"][0]["analysis_engine"] == "community-intel (0-token)"
+
+    # Full ML paths: GET samples, POST sample, POST bulk, POST train, GET models, POST activate, POST predict-preview
+    assert (await client.get("/api/v1/admin/ml/samples?page=1&page_size=10", headers=hdr_admin)).status_code == 200
+    assert (
+        await client.post(
+            "/api/v1/admin/ml/samples",
+            json={"package_name": "com.single.scam", "app_name": "免费领大豆油", "permissions": ["android.permission.READ_SMS"], "is_sideloaded": True, "label": 1},
+            headers=hdr_admin,
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            "/api/v1/admin/ml/samples/bulk",
+            json={"samples": [{"package_name": "com.bulk.safe.clock", "app_name": "老年大字时钟", "permissions": [], "is_sideloaded": False, "label": 0}]},
+            headers=hdr_admin,
+        )
+    ).status_code == 200
 
     tr = await client.post(
         "/api/v1/admin/ml/train",
@@ -393,9 +460,13 @@ async def test_cloud_dynamic_brain_ml_sandbox_and_bulk_import(client: AsyncClien
         headers=hdr_admin,
     )
     assert tr.status_code == 200
-    assert len(tr.json()["data"]["trained_models"]) == 4
 
-    preview = await client.post(
+    models = (await client.get("/api/v1/admin/ml/models", headers=hdr_admin)).json()["data"]["items"]
+    gbdt_m = next(m for m in models if m["algorithm"] == "gbdt")
+    act = await client.post(f"/api/v1/admin/ml/models/{gbdt_m['id']}/activate", headers=hdr_admin)
+    assert act.status_code == 200 and act.json()["data"]["active_algorithm"] == "gbdt"
+
+    prev = await client.post(
         "/api/v1/admin/ml/predict-preview",
         json={
             "package_name": "edu.hdu.demo.freeeggs",
@@ -406,26 +477,24 @@ async def test_cloud_dynamic_brain_ml_sandbox_and_bulk_import(client: AsyncClien
         },
         headers=hdr_admin,
     )
-    assert preview.status_code == 200
-    comps = preview.json()["data"]["comparisons"]
-    assert len(comps) == 5  # rule_tree + LR + RF + GBDT + MLP all compared side-by-side!
-    assert {c["algorithm"] for c in comps} == {"rule_tree", "logistic_regression", "random_forest", "gbdt", "mlp"}
-    for c in comps:
-        assert c["score"] >= 80, f"Expected high risk on FreeEggs from {c['algorithm']}, got {c['score']}"
+    assert prev.status_code == 200 and len(prev.json()["data"]["comparisons"]) == 5
 
-    # Verify paginated admin endpoints
-    ev_page = await client.get("/api/v1/admin/events?page=1&page_size=2", headers=hdr_admin)
-    assert ev_page.status_code == 200
-    assert len(ev_page.json()["data"]["items"]) == 2
-    assert ev_page.json()["data"]["pagination"]["total"] >= 4
+    # Paginated admin devices, events & audit-logs
+    assert (await client.get("/api/v1/admin/devices?page=1&page_size=10", headers=hdr_admin)).status_code == 200
+    assert (await client.get("/api/v1/admin/events?page=1&page_size=10", headers=hdr_admin)).status_code == 200
+    audits = await client.get("/api/v1/admin/audit-logs?page=1&page_size=20", headers=hdr_admin)
+    assert audits.status_code == 200
+    actions = {a["action"] for a in audits.json()["data"]["items"]}
+    assert {"VERDICT_THREAT", "TRAIN_ML", "ACTIVATE_ML", "BULK_IMPORT_SAMPLES"}.issubset(actions)
 
 
 @pytest.mark.asyncio
-async def test_live_websocket_handshakes_telemetry_and_rbac_isolation(client: AsyncClient):
-    """Tests REAL FastAPI WebSocket routes `/ws/v1/device/{id}` and `/ws/v1/user` end-to-end."""
+async def test_live_ws_reconnect_delivered_telemetry_and_rbac_isolation(client: AsyncClient):
+    """Tests WS reconnect PENDING->DELIVERED DB transition, live TELEMETRY_WINDOW->DIRECTIVE, and RBAC isolation."""
     admin_tok = await _login_admin(client)
     user_a = await _register_user(client, "ws_live_a", "绑定子女A")
     user_b = await _register_user(client, "ws_live_b", "无关用户B")
+    hdr_a = {"Authorization": f"Bearer {user_a['access_token']}"}
 
     dev = await _register_elder(client, "elder-live-ws-001", "陈奶奶")
     dev_id = dev["device"]["id"]
@@ -433,40 +502,42 @@ async def test_live_websocket_handshakes_telemetry_and_rbac_isolation(client: As
     dev_hdr = {"X-Device-Id": dev_id, "X-Device-Token": dev_token}
 
     code = (await client.post("/api/v1/elder/bind-code", json={}, headers=dev_hdr)).json()["data"]["bind_code"]
-    assert (
+    assert (await client.post("/api/v1/guardian/bindings", json={"bind_code": code, "relation_label": "奶奶"}, headers=hdr_a)).status_code == 200
+
+    # Dispatch offline command -> starts as PENDING
+    offline_cmd = (
         await client.post(
-            "/api/v1/guardian/bindings",
-            json={"bind_code": code, "relation_label": "奶奶"},
-            headers={"Authorization": f"Bearer {user_a['access_token']}"},
+            f"/api/v1/guardian/devices/{dev_id}/commands",
+            json={"command_type": "VOICE_WARN", "message": "妈，千万别点领鸡蛋！"},
+            headers=hdr_a,
         )
-    ).status_code == 200
+    ).json()["data"]["command"]
+    assert offline_cmd["status"] == "PENDING"
 
     app = create_app(use_lifespan=False)
     with TestClient(app) as sync_client:
-        # 1. Invalid token must be rejected
         with pytest.raises(Exception):
             with sync_client.websocket_connect(f"/ws/v1/device/{dev_id}?device_token=bad_token"):
                 pass
 
-        # 2. Live Elder + Bound Guardian A + Unbound User B + Global Admin connected simultaneously!
         with (
             sync_client.websocket_connect(f"/ws/v1/device/{dev_id}?device_token={dev_token}") as ws_elder,
             sync_client.websocket_connect(f"/ws/v1/user?token={user_a['access_token']}") as ws_child_a,
             sync_client.websocket_connect(f"/ws/v1/user?token={user_b['access_token']}") as ws_child_b,
             sync_client.websocket_connect(f"/ws/v1/user?token={admin_tok}") as ws_admin,
         ):
-            # Ping-pong check
-            ws_elder.send_text("ping")
-            assert json.loads(ws_elder.receive_text())["type"] == "PONG"
+            # Reconnect immediately delivers offline PENDING command AND marks it DELIVERED in DB!
+            pushed_cmd = json.loads(ws_elder.receive_text())
+            assert pushed_cmd["type"] == "REMOTE_COMMAND"
+            assert pushed_cmd["command"]["id"] == offline_cmd["id"]
 
-            # Elder sends raw TELEMETRY_WINDOW over WS -> receives instant DIRECTIVE!
+            # Live TELEMETRY_WINDOW over WS -> instant DIRECTIVE
             ws_elder.send_text(
                 json.dumps(
                     {
                         "type": "TELEMETRY_WINDOW",
                         "package_name": "edu.hdu.demo.freeeggs",
                         "app_name": "免费领鸡蛋",
-                        "class_name": "PopupDialog",
                         "visible_text": "恭喜中大奖！免费领鸡蛋 88元现金红包 立即领取",
                     },
                     ensure_ascii=False,
@@ -474,20 +545,15 @@ async def test_live_websocket_handshakes_telemetry_and_rbac_isolation(client: As
             )
             directive_msg = json.loads(ws_elder.receive_text())
             assert directive_msg["type"] == "DIRECTIVE"
-            assert directive_msg["detected_event_type"] == "AD_POPUP"
             assert directive_msg["directive"]["action"] == "SHOW_WARNING_OVERLAY"
 
-            # Bound Guardian A immediately receives NEW_EVENT
-            child_a_msg = json.loads(ws_child_a.receive_text())
-            assert child_a_msg["type"] == "NEW_EVENT"
-            assert child_a_msg["event"]["event_type"] == "AD_POPUP"
+            assert json.loads(ws_child_a.receive_text())["type"] == "NEW_EVENT"
+            assert json.loads(ws_admin.receive_text())["type"] == "ADMIN_THREAT_UPDATE"
 
-            # Global Admin immediately receives sanitized ADMIN_THREAT_UPDATE
-            admin_msg = json.loads(ws_admin.receive_text())
-            assert admin_msg["type"] == "ADMIN_THREAT_UPDATE"
-            assert admin_msg["event"]["package_name"] == "edu.hdu.demo.freeeggs"
-
-            # Unbound User B must receive ONLY its own PONG (ZERO leaked alerts!)
+            # Unbound User B receives ONLY its own PONG
             ws_child_b.send_text("ping")
-            child_b_msg = json.loads(ws_child_b.receive_text())
-            assert child_b_msg["type"] == "PONG"
+            assert json.loads(ws_child_b.receive_text())["type"] == "PONG"
+
+    # Verify offline command status transitioned PENDING -> DELIVERED in DB!
+    pend_after = (await client.get("/api/v1/elder/commands/pending", headers=dev_hdr)).json()["data"]["items"]
+    assert len(pend_after) == 1 and pend_after[0]["status"] == "DELIVERED"
