@@ -1,8 +1,8 @@
-# 03 · 混合智能检测架构（专属恶意特征库 + 可插拔多算法 ML + 主动学习 LLM 飞轮）
+# 03 · 混合智能检测架构（双源真实语料 + 40 维 FeatureVector v2 + 校准多算法 ML + LLM 飞轮）
 
-> **核心设计理念**：不将阶段一检测死绑在单一规则或单一决策树上，而是构建**「统一特征工程 + 可插拔多算法机器学习框架 + 主动学习三区间漏斗 + 专属恶意样本特征库数据飞轮」**。
-> - 冷启动期：零样本即可用（可解释规则特征树基线 + 内置精选种子特征语料）；
-> - 运营期：社区设备扫描与管理员定性持续反哺专属样本库 `app_feature_samples`，一键重训对比 **逻辑回归（LR）/ 随机森林（RF）/ 梯度提升树（GBDT）/ 多层感知机（MLP）** 等多种主流算法并热切换激活，实现**模型越用越准、灰色不确定区越来越窄、LLM Token 成本随时间持续收敛**！
+> **核心设计理念**：不将阶段一检测死绑在单一规则或玩具数据集上，而是构建**「双源真实数据融合（UCI NATICUSdroid + 中文适老高难对抗语料）+ 40 维双视角统一特征空间（FeatureVector v2）+ Sigmoid 概率校准可插拔 5 算法框架 + 主动学习三区间降本漏斗 + 专属样本库飞轮」**。
+> - 冷启动期：零样本可用 `RuleTree v2` 基线，首次部署一键导入 6,042 条去重清洗后的真实 Android 应用权限样本 + 360 条中文适老高难语料（总计 6,400+ 条）；
+> - 运营期：社区设备扫描、灰区 LLM 复核与管理员定性持续反哺 `app_feature_samples`，支持一键重训对比 **LR / RF / GBDT / MLP** 并零停机热切换。
 
 ---
 
@@ -12,78 +12,123 @@
 flowchart TD
     Start["输入: 设备上报应用画像\n(名称/包名/安装来源/权限/自启组件/敏感行为)"] --> Community{"1. 社区联防快查\nthreat_intelligence\n已定性为 CONFIRMED_ROGUE?"}
     Community -->|"命中社区确认流氓包"| CommunityHit["0-Token 直接判极危 (98分)\n下发社区联防警示"]
-    Community -->|"未定性 / 新变种"| FE["2. 统一特征提取器 FeatureExtractor\n输出固定 28 维数值特征向量 x"]
-    FE --> MLScorer["3. 阶段一 · 可插拔 ML 分类器\n(当前激活模型: rule_tree / LR / RF / GBDT / MLP)\n输出恶意概率 score ∈ [0, 100] + 特征贡献解释"]
+    Community -->|"未定性 / 新变种"| FE["2. 统一特征提取器 FeatureExtractor v2\n输出固定 40 维双视角特征向量 x"]
+    FE --> MLScorer["3. 阶段一 · 概率校准可插拔 ML 分类器\n(rule_tree / LR / RF / GBDT / MLP)\n输出校准恶意概率 score ∈ [0, 100] + 特征贡献解释"]
     MLScorer --> Zone{"4. 三区间双阈值路由闸门\nT_low=35 / T_high=85"}
 
-    Zone -->|"安全区: score < 35"| FastSafe["直接放行 (0 Token)\n约 80%~92% 常规应用"]
-    Zone -->|"灰色不确定区: 35 ≤ score < 85\n(或高危首次未缓存样本)"| Cache{"5. 双级缓存查询\nL1 TTLStore -> L2 PG llm_cache"}
+    Zone -->|"安全区: score < 35"| FastSafe["直接放行 (0 Token)\n实测覆盖 ~53% 真实样本, 直出准确率 95.55%"]
+    Zone -->|"灰色不确定区: 35 ≤ score < 85\n(或极高危首次未缓存)"| Cache{"5. 双级缓存查询\nL1 TTLStore -> L2 PG llm_cache"}
     Zone -->|"极高危区: score ≥ 85\n且命中同类缓存"| FastBlock["高置信拦截 (0 Token)"]
 
     Cache -->|"命中缓存"| CacheRet["返回缓存结论 (0 Token)"]
-    Cache -->|"未命中"| LLM["6. 阶段二 · LLM 语义二次确认\n分析宣称用途与敏感权限语义背离\n(无 Key/超时自动降级语义兜底)"]
-    LLM --> Feedback["7. 主动学习样本回流\n写入专属特征库 app_feature_samples\n(label + feature_vector + confidence)"]
-    AdminVerdict["管理员社区定性 / 子女拉黑反馈\n(最高置信权重)"] --> Feedback
-    Feedback --> Retrain["8. 离线/一键增量重训流水线\n横向评估 LR / RF / GBDT / MLP\n记录 F1 / AUC 到 ml_model_versions"]
-    Retrain -.->|"择优热切换激活新模型版本"| MLScorer
+    Cache -->|"未命中"| LLM["6. 阶段二 · 多平台 LLM 语义二次确认\n分析宣称用途与敏感权限语义背离\n(自动捕获 65.6% 阶段一不确定错误)"]
+    LLM --> Feedback["7. 主动学习样本回流\n写入专属特征库 app_feature_samples"]
+    AdminVerdict["管理员社区定性 / 子女拉黑反馈\n(最高置信权重 w=3.0)"] --> Feedback
+    Feedback --> Retrain["8. 多算法加权校准重训流水线\n对比 LR / RF / GBDT / MLP\n记录 F1 / AUC / Brier / FPR 至 ml_model_versions"]
+    Retrain -.->|"择优零停机热切换"| MLScorer
 ```
 
 ---
 
-## 二、 统一特征工程（28 维结构化特征向量 `FeatureVector v1`）
+## 二、 双源真实数据构建与防泄漏 ETL
 
-所有机器学习算法共享同一套确定性特征提取器 `FeatureExtractor`（版本标记 `v1`，保障训练与在线推理特征严格对齐）：
+### 2.1 数据源 A：UCI NATICUSdroid（ID: 722，`PUBLIC_DATASET`，权重 `0.50`）
+由 `app/ml/naticus_etl.py` 与 `scripts/import_naticusdroid.py` 自动化清洗入库，关键实测数据卫生发现与治理：
+- **原始规模**：`29,332` 条真实 Android 应用（恶意 `14,700` / 良性 `14,632`）× `86` 项权限列；
+- **剔除地域偏置列（防止国产 App 误报）**：剔除 `27` 项 Google Play / GMS 与海外 OEM 桌面专属列（如 `com.google.android.c2dm.permission.RECEIVE`、`com.android.vending.BILLING`），规范化原数据集拼写错误列 `android.permission.android.permission.READ_PHONE_STATE`，保留 `58` 项通用 AOSP 权限列；
+- **严格去重防泄漏**：按通用 AOSP 权限组合哈希去重，**消除 `79.11%` 原始重复记录**，得到 **`6,128` 组唯一权限向量**；
+- **同权异标冲突实证**：在唯一权限向量中实测发现 **`86` 组同权异标冲突**（完全一致的权限集合同时出现在真实恶意与良性 App 中），直接以实证数据说明“纯权限特征存在固有信息上限，必须叠加中文应用语义背离与阶段二 LLM 二次确认”；
+- **入库清洗集**：过滤纯度 `< 0.85` 的冲突样本后，得到 **`6,042` 条高质量去重真实样本**（恶意 `2,297` / 良性 `3,745`）入库 PostgreSQL。
 
-| 特征分组 | 维数 | 具体特征字段（`feature_vector` JSONB 键名） | 安全语义 |
+### 2.2 数据源 B：中文适老高难对抗语料库（`SEED_CORPUS`，`360` 条，权重 `2.50`）
+严格保持 `1:1` 类别平衡（180 恶 / 180 良），杜绝 `has_semantic_context` 自身携带类别偏置：
+1. **R1 · 适老福利诱饵侧载（60 恶）**：《天天免费领鸡蛋》《走路赚钱极速版》《免费领50元话费》等；
+2. **R2 · 正规商店流氓软件 Hard Positives（60 恶，`is_sideloaded=False`）**：《强力清理大师》《超强省电王》《WiFi万能极速钥匙》等，打破 `sideload=恶意` 的虚假捷径；
+3. **R3 · 普通名称工具偷权 Hard Positives（60 恶，无诱饵词）**：《实用手电筒》《传统老黄历》《简易计算器》却索取短信/悬浮窗/无障碍/乱建桌面图标权限；
+4. **B1 · 高权限正规大厂应用 Hard Negatives（90 良）**：微信、支付宝、工农中建招行、三大运营商、高德/百度地图、国家反诈中心、交管 12123、天坦/点明无障碍读屏、老人定位手表、华为/小米手机管家等，大幅压低正规高权应用误报率；
+5. **B2 · 日常与适老纯净工具（90 良）**：计算器、日历、墨迹天气、喜马拉雅、糖豆广场舞、下厨房、学习强国等。
+
+另设 **`100` 条完全不参与训练的中文适老高难独立评测集**（`app/ml/chinese_hard_eval.py`，50 恶 / 50 良，包名与应用名与训练集零重叠）。
+
+---
+
+## 三、 统一特征工程（40 维双视角 `FeatureVector v2`）
+
+所有 5 种算法共享 `app/ml/features.py`（`FEATURE_SCHEMA_VERSION = "v2"`），100% 对齐 Android `PackageManager` 真实采集字段与 NATICUSdroid AOSP 权限列：
+
+| 视角与分组 | 维数 | 具体特征字段 | 工程与安全语义 |
 | :--- | :---: | :--- | :--- |
-| **1. 来源与安装渠道** | 2 | `is_sideloaded`, `is_trusted_prefix` | 侧载 APK 是老年人中招最主要入口 |
-| **2. 命名语义特征** | 5 | `bait_keyword_hits`, `utility_keyword_hits`, `comm_keyword_hits`, `app_name_len`, `has_promo_number` | 刻画“领鸡蛋/领红包/清理大师/送30枚”等适老诈骗命名模式 |
-| **3. 权限总量特征** | 3 | `total_perm_count`, `high_risk_perm_count`, `high_risk_perm_ratio` | 权限申请规模与高危权限占比 |
-| **4. 敏感权限二值向量** | 12 | `perm_read_sms`, `perm_receive_sms`, `perm_send_sms`, `perm_read_call_log`, `perm_read_contacts`, `perm_system_alert_window`, `perm_request_install`, `perm_accessibility`, `perm_boot_completed`, `perm_fine_location`, `perm_record_audio`, `perm_read_phone_state` | 细粒度刻画短信验证码窃取、通讯录窃取、弹窗与静默安装能力 |
-| **5. 运行时/行为信号** | 2 | `behavior_clipboard`, `behavior_boot_receiver` | 剪贴板探测、显式导出开机广播组件 |
-| **6. 跨维交叉矛盾特征** | 4 | `cross_bait_x_sms_call`, `cross_bait_x_overlay_install`, `cross_utility_x_comm_priv`, `cross_sideload_x_high_risk` | **最核心判别特征**：显式捕捉“福利/工具外衣 × 通信隐私/劫持能力”的语义矛盾 |
+| **A1. 权限规模与密度** | 3 | `total_perm_count`, `high_risk_perm_count`, `high_risk_perm_ratio` | 刻画过度索权规模与高危占比 |
+| **A2. 隐私窃取权限** | 6 | `perm_read_sms`, `perm_receive_sms`, `perm_send_sms`, `perm_read_call_log`, `perm_read_contacts`, `perm_write_contacts` | 短信验证码、通话记录与通讯录窃取 |
+| **A3. 设备与位置/音频** | 4 | `perm_read_phone_state`, `perm_fine_location`, `perm_coarse_location`, `perm_record_audio` | `READ_PHONE_STATE` 在真实恶意集中高达 94.3% vs 良性 23.0% |
+| **A4. 弹窗/劫持/驻留权限** | 9 | `perm_system_alert_window`, `perm_request_install`, `perm_accessibility`, `perm_boot_completed`, `perm_install_shortcut`, `perm_get_tasks`, `perm_write_settings`, `perm_kill_bg_or_restart`, `perm_disable_keyguard` | 覆盖悬浮窗、静默装包、无障碍、开机自启、乱建图标（39.9% vs 2.9%）、探测前台（39.8% vs 6.9%）、改系统设置与绕过锁屏 |
+| **A5. 外围系统能力** | 4 | `perm_call_phone`, `perm_read_ext_storage`, `perm_write_ext_storage`, `perm_change_wifi_state` | 直接拨号、外存读写与网络状态切换 |
+| **B1. 上下文与渠道** | 3 | `has_semantic_context`, `is_sideloaded`, `is_trusted_prefix` | 区分纯权限公开样本与中文语境实机样本，兼顾国内主流可信前缀 |
+| **B2. 中文应用领域语义** | 5 | `bait_keyword_hits`, `utility_keyword_hits`, `comm_finance_keyword_hits`, `app_name_len`, `has_promo_number` | 区分诱饵马甲、基础工具与通信/银行/政务/守护等合理高权业务 |
+| **B3. 运行时组件信号** | 2 | `behavior_clipboard`, `behavior_boot_receiver` | 剪贴板探测与显式导出开机广播组件 |
+| **B4. 语义-权限交叉矛盾** | 4 | `cross_bait_x_sms_call`, `cross_bait_x_overlay_install`, `cross_utility_x_hijack_priv`, `cross_sideload_x_high_risk` | 显式刻画“普通工具/福利诱饵 × 通信隐私/弹窗劫持”的高阶语义背离 |
 
 ---
 
-## 三、 可插拔多算法机器学习框架（Strategy Pattern）
+## 四、 可插拔 5 算法与概率校准框架（Strategy Pattern）
 
-后端通过抽象基类 `BaseRiskScorer` 统一封装所有阶段一模型，输入 28 维向量 `x`，统一返回 `ScorePrediction(score: int, probability: float, algorithm: str, model_version: str, explanations: list[str], domain: str)`：
+所有模型统一实现 `BaseRiskScorer.predict() -> ScorePrediction`，并执行严格的 `feature_schema_version == "v2"` 维度隔离校验：
 
-| 算法标识 (`algorithm`) | 底层实现 | 适用阶段与核心优势 | 可解释性输出 |
-| :--- | :--- | :--- | :--- |
-| **`rule_tree`** | 4 分支显式加权决策特征树 | **冷启动零样本基线**；确定性强、零训练依赖、永远可作为兜底 | 输出每条命中的子树决策路径（`tree_paths`） |
-| **`logistic_regression`** | `sklearn.linear_model.LogisticRegression` (L2 + StandardScaler) | **线性基准模型**；训练毫秒级、防过拟合，适合报告算法对比基线 | 输出权重贡献 Top-5 正/负特征系数 |
-| **`random_forest`** | `sklearn.ensemble.RandomForestClassifier` | **小样本主力推荐**；对几十~数百条特征样本鲁棒性极高，非线性表达强 | 输出全局 `feature_importances_` 与样本命中高危特征 |
-| **`gbdt`** | `sklearn.ensemble.GradientBoostingClassifier` | **高精度主力模型**；梯度提升树最擅长挖掘“名称 × 权限”高阶交叉特征 | 输出提升树特征重要度与命中因子 |
-| **`mlp`** | `sklearn.neural_network.MLPClassifier` (StandardScaler + 2 层隐层) | **神经网络对比维度**；展示浅层深度学习在表格特征上的表现对比 | 输出输入特征显著性贡献与校准概率 |
-
-### 专属恶意样本特征库（`app_feature_samples`）与自动化重训闭环
-1. **样本来源与权重分级**：
-   - `ADMIN_CONFIRMED`（全局管理员定性流氓/误报）：置信权重 `1.0`（黄金真值）；
-   - `LLM_VERIFIED`（阶段二 LLM 高置信裁决，如 `risk_score >= 80` 标 `1`、`<= 20` 标 `0`）：置信权重 `0.85`；
-   - `USER_FEEDBACK`（子女端拉黑/标记信任）：置信权重 `0.7`；
-   - `SEED_CORPUS`（内置 60+ 条涵盖中国适老场景典型流氓软件与正规应用的初始化种子样本，保证系统首次启动即可直接跑通所有 5 种 ML 算法训练与对比！）：权重 `0.6`。
-2. **一键多算法对比训练（`POST /api/v1/admin/ml/train`）**：
-   - 管理员可在后台指定单个算法或一键跑全量对比（`["logistic_regression", "random_forest", "gbdt", "mlp"]`）；
-   - 后端使用分层交叉验证 / 留出验证集计算 `accuracy`、`precision`、`recall`、`f1`、`roc_auc` 与混淆矩阵，将模型序列化为 `.joblib` 存入 `server-backend/artifacts/models/`，元数据写入 `ml_model_versions`；
-   - 管理员调用 `POST /api/v1/admin/ml/models/{id}/activate` 即可**零停机热切换线上激活的阶段一判断模型**！
+| 算法 (`algorithm`) | 核心配置与校准策略 | 适用定位 |
+| :--- | :--- | :--- |
+| **`rule_tree`** | 5 分支加权可解释决策特征树（`rule-tree-v2`） | 零样本冷启动与无训练兜底基线 |
+| **`logistic_regression`** | `StandardScaler + LogisticRegression(class_weight="balanced")` | 毫秒级线性基准（`0.001ms/次`） |
+| **`random_forest`** | `RandomForestClassifier(n_estimators=180, max_depth=14, min_samples_leaf=3)` + **3 折 Sigmoid Platt 校准** | 低误报稳健集成基线 |
+| **`gbdt`** | `GradientBoostingClassifier(n_estimators=150, lr=0.06, max_depth=4, subsample=0.8)` + **3 折 Sigmoid Platt 校准** | **线上默认优选冠军模型**（综合 CV-F1 与 ROC-AUC 最优） |
+| **`mlp`** | `StandardScaler + MLPClassifier(64, 32, alpha=0.05, early_stopping=True)` + **按样本权重分层重采样** + **Sigmoid 校准** | 神经网络对比基准（真实集 FPR 最低） |
 
 ---
 
-## 四、 三区间双阈值主动学习路由 + 多平台 LLM 熔断转移池
+## 五、 真实离线三基准评测与消融实验实测结果
 
-- **全部策略参数后台实时热配（落库 `system_configs`，不写死 `.env`）**：
-  - 低阈值 `ml_threshold_low`（默认 `35`）：`ml_score < T_low` 直接放行（0 Token）；
-  - 高阈值 `ml_threshold_high`（默认 `85`）：
-    - `T_low <= ml_score < T_high`（灰色不确定区）→ 进入 **Stage 2 LLM 语义二次确认**，既消除误报，又将高置信裁决自动沉淀为新训练样本；
-    - `ml_score >= T_high`（极高危区）→ 立即定性高危；首次未命中缓存时调用一次 LLM 生成适老语音劝阻与语义背离拆解并写入跨社区共享缓存。
-- **多供应商故障转移与熔断机制（`llm_providers` 表）**：
-  - 后台可配置多个 OpenAI 兼容平台（DeepSeek / 阿里百炼 Qwen / 智谱 GLM / 本地 Ollama），按 `priority ASC` 自动轮询，单平台返回 `402`（额度耗尽）/ `429`（限流）/ `5xx` 或超日限额时自动进入熔断冷却并毫秒级无缝切换下一个通道；
-  - 仅当未配置任何启用通道或所有通道同时不可用时，优雅降级至结构化语义兜底模板引擎，保证全链路零中断。
+> 以下数据全部由 `uv run python scripts/benchmark_ml.py` 在真实去重数据集与完全未见难例集上一次性实测生成（随机种子 `42`，严禁任何测试泄漏）：
+
+### 5.1 基准一：UCI NATICUSdroid 严格去重未见测试集（`n = 1,209` 款真实 Android App）
+
+| 算法 | Accuracy | Precision | Recall | F1 | ROC-AUC | Brier Score ↓ | FPR ↓ | 单条推理耗时 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`rule_tree` (v2基线)** | 0.7932 | 0.7442 | 0.6957 | 0.7191 | 0.8638 | 0.1521 | 14.69% | 0.011 ms |
+| **`logistic_regression`** | 0.8925 | 0.8274 | **0.9065** | 0.8651 | 0.9560 | 0.0802 | 11.62% | **0.001 ms** |
+| **`random_forest`** | 0.8933 | 0.8427 | 0.8848 | 0.8632 | 0.9594 | 0.0774 | 10.15% | 0.074 ms |
+| **`gbdt` (线上激活)** | 0.8941 | 0.8333 | 0.9022 | 0.8664 | **0.9636** | **0.0750** | 11.08% | 0.006 ms |
+| **`mlp`** | **0.8991** | **0.8722** | 0.8609 | **0.8665** | 0.9608 | 0.0751 | **7.74%** | 0.003 ms |
+
+- **结论**：相比纯手工规则树，数据驱动校准模型在真实未见 Android App 上取得 **+10.6% Accuracy、+14.7% F1、+10.0% ROC-AUC**，且 Brier 概率校准误差减半（`0.1521 → 0.0750`）。
+
+### 5.2 基准二：中文适老高难未见测试集（`n = 100`，50 恶 / 50 良，零重叠）
+
+| 算法 | Overall Acc | Overall F1 | 商店内流氓召回 (`n=20`) | 普通名偷权召回 (`n=15`) | 高权大厂误报率 (`n=30`) ↓ |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`rule_tree` (v2)** | 0.9900 | 0.9899 | 95.0% | 100.0% | 0.0% |
+| **`logistic_regression`** | 0.9900 | 0.9901 | 100.0% | 100.0% | 3.3% |
+| **`random_forest`** | **1.0000** | **1.0000** | **100.0%** | **100.0%** | **0.0%** |
+| **`gbdt`** | **1.0000** | **1.0000** | **100.0%** | **100.0%** | **0.0%** |
+| **`mlp`** | 0.9900 | 0.9899 | 95.0% | 100.0% | 0.0% |
+
+### 5.3 基准三：消融实验（Ablation Study，统一 GBDT 骨架）
+
+| 实验配置 | NATICUS 真实集 F1 / AUC | 中文适老难例集 F1 / Recall / FPR | 核心实验结论 |
+| :--- | :---: | :---: | :--- |
+| **Exp A · 仅 `RuleTree v2` 规则基线** | 0.7191 / 0.8638 | 0.9899 / 0.9800 / 0.00% | 手工规则难以泛化至上千种真实权限组合 |
+| **Exp B · 仅 NATICUSdroid 纯权限训练** | 0.8640 / 0.9646 | **0.7089 / 0.5600** / 2.00% | **缺失中文适老语境导致国内流氓软件漏报 44%** |
+| **Exp C · 仅旧版 60 条手写小语料** | **0.7100 / 0.8335** | 0.9691 / 0.9400 / 0.00% | **小样本过拟合，对真实世界未见 App 泛化崩塌** |
+| **Exp D · 双源融合 `FeatureVector v2`** | **0.8664 / 0.9636** | **1.0000 / 1.0000 / 0.00%** | **兼得真实权限泛化力与国内适老边界零误报/高召回** |
+
+### 5.4 三区间两阶段降本漏斗实测（`T_low = 35 / T_high = 85`，校准后 `GBDT`）
+
+| 测试集 | 安全直出 (`<35`, 0-Token) | 极危直出 (`≥85`, 缓存0-Token) | 灰区交 LLM (`35~84`) | 预计 Token 节省率 | 直出区准确率 | 阶段一错误落入灰区捕获率 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **NATICUSdroid 真实集 (`n=1,209`)** | 53.02% | 28.78% | **18.20%** | **81.80%** | **95.55%** | **65.6% (84/128 错误被灰区截获交 LLM 纠偏)** |
+| **中文适老难例集 (`n=100`)** | 50.00% | 36.00% | **14.00%** | **86.00%** | **100.00%** | 100.0% |
 
 ---
 
-## 五、 后端动态行为监测大脑（纯瘦端遥测采集 + 云端统一研判与指令下发）
+## 六、 后端动态行为监测大脑（纯瘦端遥测采集 + 云端统一研判与指令下发）
 
 手机长辈端 **不内置任何风险判定逻辑或硬编码词库**，`AccessibilityService` 仅作轻量传感器将前台原始窗口遥测 `{package_name, app_name, class_name, visible_text, jump_chain}`（经基础 800ms 变化节流）通过 `POST /api/v1/elder/telemetry/window` 或 WebSocket `TELEMETRY_WINDOW` 上报后端；**全部动态识别与动作裁决 100% 在后端 `dynamic_brain` 完成**，并结合 TTL Store `6s` 防抖后向手机下发标准 `directive` 指令：
 
