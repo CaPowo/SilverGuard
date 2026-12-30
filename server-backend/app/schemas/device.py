@@ -33,6 +33,8 @@ class ScannedAppIn(BaseModel):
     permissions: list[str] = Field(default_factory=list)
     sensitive_behaviors: list[str] = Field(default_factory=list)
     blacklist_hit: bool = False
+    signing_cert_sha256: str = Field(default="", max_length=128)
+    is_system_app: bool = False
 
 
 class AppScanReq(BaseModel):

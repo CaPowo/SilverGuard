@@ -18,7 +18,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ttl_store import get_ttl_store
-from app.ml.features import extract_feature_dict, extract_high_risk_labels
+from app.ml.features import (
+    SYSTEM_ECOSYSTEM_PREFIXES,
+    extract_feature_dict,
+    extract_high_risk_labels,
+    verify_official_signature,
+)
 from app.ml.registry import model_registry
 from app.models.entities import LlmCache, ThreatIntelligence
 from app.services.llm_gateway import call_llm_with_failover
@@ -88,6 +93,8 @@ async def analyze_app_static_pipeline(
     behaviors: list[str],
     is_sideloaded: bool,
     blacklist_hit: bool = False,
+    signing_cert_sha256: str = "",
+    is_system_app: bool = False,
 ) -> dict[str, Any]:
     policy = get_policy()
     t_low = int(policy["ml_threshold_low"])
@@ -97,7 +104,44 @@ async def analyze_app_static_pipeline(
     ttl_store = get_ttl_store()
 
     high_risk_labels = extract_high_risk_labels(permissions, behaviors)
+
+    # 0. Anti-Spoofing Gate: Certificate SHA-256 Pinning Verification (0-Token CRITICAL block!)
+    sig_status = verify_official_signature(package_name, signing_cert_sha256)
+    if sig_status == "PIN_MISMATCH":
+        short_sig = signing_cert_sha256.strip().lower()[:12]
+        return {
+            "high_risk_perms": high_risk_labels,
+            "ml_score": 98,
+            "ml_algorithm": "cert_pin_guard",
+            "ml_model_version": "cert-pin-v1",
+            "feature_explanations": [
+                f"[伪造签名拦截] 包名 {package_name} 冒用官方正版包名，但实测证书 SHA-256 ({short_sig}…) 与官方指纹不匹配！",
+                "[防灰产仿冒] 拒绝白名单放行，0-Token 直接判极危 (98分)",
+            ],
+            "llm_triggered": False,
+            "cache_hit": True,
+            "risk_score": 98,
+            "risk_level": "CRITICAL",
+            "analysis_engine": "cert-pin-guard (0-token)",
+            "summary": f"伪造签名极危预警：《{app_name}》疑似冒充官方正版的假冒重打包软件",
+            "mismatch_reason": (
+                f"该软件使用了官方应用包名（{package_name}），但其 APK 数字签名指纹（{short_sig}…）与官方正版不一致，"
+                "高度疑似灰产二次打包或钓鱼仿冒软件，严禁继续使用。"
+            ),
+            "elder_speech": f"危险！手机里的“{app_name}”是假冒正版的山寨软件，千万不要打开，也不要输入任何密码，已经通知您的家人！",
+            "child_advice": f"检测到伪造签名的仿冒《{app_name}》！请立即远程拉黑并尽快帮长辈卸载，改从手机官方应用商店下载正版。",
+        }
+
+    # If a non-system sideloaded APK spoofs a system/Google package prefix, strip trusted-prefix credit
+    pkg_l = (package_name or "").strip().lower()
+    spoofed_sys_prefix = (
+        is_sideloaded
+        and not is_system_app
+        and any(pkg_l.startswith(p.lower()) for p in SYSTEM_ECOSYSTEM_PREFIXES)
+    )
     feat_dict = extract_feature_dict(app_name, package_name, permissions, behaviors, is_sideloaded)
+    if spoofed_sys_prefix:
+        feat_dict["is_trusted_prefix"] = 0.0
 
     # 1. Community Threat Intelligence Short-Circuit (0 Token!)
     intel = (

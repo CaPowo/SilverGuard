@@ -24,6 +24,7 @@ from sklearn.preprocessing import StandardScaler
 from app.ml.features import (
     FEATURE_LABELS_ZH,
     FEATURE_NAMES,
+    SYSTEM_ECOSYSTEM_PREFIXES,
     classify_domain,
     vector_from_dict,
 )
@@ -87,7 +88,7 @@ class RuleTreeScorer(BaseRiskScorer):
                 explanations=["[根节点] 命中银龄守护盾官方白名单 -> 直接放行 (0分)"],
                 domain="官方亲情守护类",
             )
-        if feat_dict.get("is_trusted_prefix", 0.0) > 0:
+        if feat_dict.get("is_trusted_prefix", 0.0) > 0 and feat_dict.get("is_sideloaded", 0.0) == 0.0:
             return ScorePrediction(
                 score=8,
                 probability=0.08,
@@ -311,6 +312,27 @@ class SklearnRiskScorer(BaseRiskScorer):
                 model_version=self.model_version,
                 explanations=[f"[{self.algorithm}] 命中官方守护应用白名单 -> 安全放行 (0分)"],
                 domain="官方亲情守护类",
+            )
+
+        # Official Android / Google GMS / OEM system whitelist (0-Token fast-pass).
+        # Refuse whitelist if a non-system sideloaded APK attempts to spoof an official prefix!
+        if any(pkg_l.startswith(p.lower()) for p in SYSTEM_ECOSYSTEM_PREFIXES) and feat_dict.get("is_sideloaded", 0.0) == 0.0:
+            return ScorePrediction(
+                score=4,
+                probability=0.04,
+                algorithm=self.algorithm,
+                model_version=self.model_version,
+                explanations=[f"[官方系统/Google白名单] 命中官方系统或 Google/厂商预装生态白名单 -> 安全放行 (4分)"],
+                domain="可信生态/系统应用",
+            )
+        if feat_dict.get("is_trusted_prefix", 0.0) > 0 and feat_dict.get("is_sideloaded", 0.0) == 0.0:
+            return ScorePrediction(
+                score=6,
+                probability=0.06,
+                algorithm=self.algorithm,
+                model_version=self.model_version,
+                explanations=[f"[国内主流官方白名单] 命中正规官方通信/银行/政务生态白名单 -> 安全放行 (6分)"],
+                domain="可信生态/系统应用",
             )
 
         x = vector_from_dict(feat_dict).reshape(1, -1)

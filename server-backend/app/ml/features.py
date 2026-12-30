@@ -149,10 +149,30 @@ SENSITIVE_PERM_LABELS: dict[str, str] = {
     "CLIPBOARD_ACCESS": "读取手机剪贴板",
 }
 
-TRUSTED_PACKAGE_PREFIXES = (
+# Preinstalled OS / Google GMS / Major Domestic OEM system prefixes (always safe 0-Token whitelist)
+SYSTEM_ECOSYSTEM_PREFIXES = (
     "edu.hdu.silverguard",
     "com.android.",
     "com.google.android.",
+    "com.android.vending",
+    "com.android.chrome",
+    "com.google.ar.",
+    "com.google.mainline.",
+    "com.huawei.",
+    "com.hihonor.",
+    "com.miui.",
+    "com.xiaomi.",
+    "com.coloros.",
+    "com.oplus.",
+    "com.heytap.",
+    "com.vivo.",
+    "com.bbk.",
+    "com.samsung.android.",
+    "com.sec.android.",
+    "com.meizu.",
+)
+
+TRUSTED_PACKAGE_PREFIXES = SYSTEM_ECOSYSTEM_PREFIXES + (
     "com.tencent.mm",
     "com.tencent.mobileqq",
     "com.eg.android.AlipayGphone",
@@ -170,15 +190,70 @@ TRUSTED_PACKAGE_PREFIXES = (
     "com.greenpoint.android.mc10086",
     "com.sinovatech.unicom",
     "com.ct.client",
-    "com.huawei.",
-    "com.hihonor.",
-    "com.miui.",
-    "com.xiaomi.",
-    "com.coloros.",
-    "com.vivo.",
     "cn.gov.tax.",
     "com.tmri.app.",
+    "com.MobileTicket",
+    "cn.xuexi.android",
+    "com.hicorenational.antifraud",
+    "cn.hsa.app",
+    "com.tencent.weread",
 )
+
+# Verified official production APK signing certificate SHA-256 fingerprints (anti-spoofing pins).
+# If an APK claims one of these package names with a mismatched SHA-256 certificate digest, it is
+# immediately flagged as a CRITICAL fake-signed repackaged/spoofed app (98 points, 0-Token).
+OFFICIAL_CERT_SHA256_PINS: dict[str, frozenset[str]] = {
+    "com.android.vending": frozenset(
+        {"1975b2f17177bc89a5dff31f9e64a6cae281a53dc1d1d59b1d147fe1c82afa00"}
+    ),
+    "com.google.android.apps.maps": frozenset(
+        {
+            "d22cc500299fb22873a01a010de1c82fbe4d061119b94814dd301dab50cb7678",
+            "1975b2f17177bc89a5dff31f9e64a6cae281a53dc1d1d59b1d147fe1c82afa00",
+        }
+    ),
+    "com.android.chrome": frozenset(
+        {"f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83"}
+    ),
+    "com.alibaba.android.rimet": frozenset(
+        {"a680d36e6014d4d7b5ec64dc79b576ebe96a48c6dca9121355c946c900e926f2"}
+    ),
+    "com.autonavi.minimap": frozenset(
+        {"b36c0b80cb2417e7fe4c3df01a2d163a7d8443604dd276a2bc1ab0d325102e3e"}
+    ),
+    "com.chinamworld.main": frozenset(
+        {"c8191338f1172be788266fef54bc0c643e9a86b7073b1d3eca2fb787f5bbe0d8"}
+    ),
+    "com.mobileticket": frozenset(
+        {"53a2508d2efcef95deadf8ff74ef41eadcd1e96fbcc49b53d741787806c01904"}
+    ),
+    "com.tmri.app.main": frozenset(
+        {"c5b20b8b904b2146b61ef63416cd9cd8706b22701dbf3a7324d07d56d4928474"}
+    ),
+    "cn.gov.tax.its": frozenset(
+        {"592beafb027caa8193202b54a37b72b2d703f0c407c42edeb89907bcb3eaff4e"}
+    ),
+    "com.tencent.weread": frozenset(
+        {"e4dd2f049941989ffafa45aef52eda9701372c27bc1708e89c217935140bfa1c"}
+    ),
+    "cn.xuexi.android": frozenset(
+        {"7ea34b43646248eafe4a0936067d2ad4ce445e33b1fb49c6cc3e4c3323ec3f58"}
+    ),
+}
+
+
+def verify_official_signature(package_name: str, cert_sha256: str) -> str:
+    """
+    Verifies a package's reported signing certificate SHA-256 against pinned official certs.
+    Returns: 'PIN_MATCH' | 'PIN_MISMATCH' | 'UNPINNED'.
+    """
+    digest = (cert_sha256 or "").strip().lower().replace(":", "")
+    if not digest:
+        return "UNPINNED"
+    pins = OFFICIAL_CERT_SHA256_PINS.get((package_name or "").strip().lower())
+    if not pins:
+        return "UNPINNED"
+    return "PIN_MATCH" if digest in pins else "PIN_MISMATCH"
 
 BAIT_KEYWORDS = (
     "领鸡蛋", "免费鸡蛋", "免费领", "领红包", "走路赚钱", "计步赚钱", "看视频赚钱", "天天领",

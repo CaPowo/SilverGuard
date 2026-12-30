@@ -199,6 +199,8 @@ async def upload_device_app_scan(
             behaviors=app_in.sensitive_behaviors,
             is_sideloaded=app_in.is_sideloaded,
             blacklist_hit=app_in.blacklist_hit,
+            signing_cert_sha256=app_in.signing_cert_sha256,
+            is_system_app=app_in.is_system_app,
         )
         existing = (
             await db.execute(
