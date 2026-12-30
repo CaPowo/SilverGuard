@@ -7,6 +7,7 @@ import type {
   DeviceDetail,
   DynamicSystemConfig,
   FeatureSampleItem,
+  LlmFetchModelsData,
   LlmProviderItem,
   LlmTestResultData,
   MlAlgorithm,
@@ -80,6 +81,13 @@ export const adminApi = {
 
   testLlmProvider: (providerId: number) =>
     apiPost<LlmTestResultData>(`/api/v1/admin/llm-providers/${providerId}/test`),
+
+  fetchLlmModels: (payload: {
+    base_url: string
+    api_key?: string
+    provider_type: 'openai_compatible' | 'ollama'
+    provider_id?: number | null
+  }) => apiPost<LlmFetchModelsData>('/api/v1/admin/llm-providers/fetch-models', payload),
 
   resetLlmProviderCooldown: (providerId: number) =>
     apiPost<{ provider: LlmProviderItem }>(`/api/v1/admin/llm-providers/${providerId}/reset-cooldown`),

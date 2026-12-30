@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { Activity, Edit3, Plus, Power, RefreshCw, RotateCcw, Trash2, X } from 'lucide-vue-next'
+import { computed, onMounted, ref, watch } from 'vue'
+import { Activity, Check, Download, Edit3, Plus, Power, RefreshCw, RotateCcw, Search, Trash2, X } from 'lucide-vue-next'
 import { adminApi, type LlmProviderCreatePayload } from '@/api/admin'
 import { useToastStore } from '@/stores/toast'
 import type { LlmProviderItem, LlmTestResultData } from '@/types/api'
@@ -27,6 +27,79 @@ const form = ref<LlmProviderCreatePayload>({
 })
 const saving = ref(false)
 
+// Model list pull box state
+const fetchingModels = ref(false)
+const fetchedModels = ref<string[]>([])
+const fetchLatencyMs = ref<number | null>(null)
+const fetchError = ref('')
+const modelSearch = ref('')
+
+const filteredModels = computed(() => {
+  const q = modelSearch.value.trim().toLowerCase()
+  if (!q) return fetchedModels.value
+  return fetchedModels.value.filter((m) => m.toLowerCase().includes(q))
+})
+
+function resetModelPullState() {
+  fetchingModels.value = false
+  fetchedModels.value = []
+  fetchLatencyMs.value = null
+  fetchError.value = ''
+  modelSearch.value = ''
+}
+
+watch(
+  () => form.value.provider_type,
+  (nextType) => {
+    if (editingId.value !== null) return
+    if (nextType === 'ollama' && form.value.base_url === 'https://api.deepseek.com/v1') {
+      form.value.base_url = 'http://127.0.0.1:11434/v1'
+      form.value.model_name = 'qwen2.5:7b'
+    } else if (nextType === 'openai_compatible' && form.value.base_url === 'http://127.0.0.1:11434/v1') {
+      form.value.base_url = 'https://api.deepseek.com/v1'
+      form.value.model_name = 'deepseek-chat'
+    }
+  }
+)
+
+async function handleFetchModels() {
+  fetchError.value = ''
+  if (!form.value.base_url.trim()) {
+    fetchError.value = '请先填写 Base URL'
+    return
+  }
+  fetchingModels.value = true
+  try {
+    const res = await adminApi.fetchLlmModels({
+      base_url: form.value.base_url.trim(),
+      api_key: form.value.api_key.trim(),
+      provider_type: form.value.provider_type,
+      provider_id: editingId.value,
+    })
+    fetchLatencyMs.value = res.latency_ms
+    if (res.reachable && res.models.length > 0) {
+      fetchedModels.value = res.models
+      modelSearch.value = ''
+      if (!form.value.model_name.trim() || !res.models.includes(form.value.model_name.trim())) {
+        form.value.model_name = res.models[0]
+      }
+      toast.success(`已拉取 ${res.count} 个模型`, res.latency_ms ? `耗时 ${res.latency_ms} ms` : undefined)
+    } else {
+      fetchedModels.value = []
+      fetchError.value = res.error || '未能拉取到可用模型列表'
+    }
+  } catch (err) {
+    fetchedModels.value = []
+    fetchError.value = err instanceof Error ? err.message : '拉取模型列表失败'
+  } finally {
+    fetchingModels.value = false
+  }
+}
+
+function selectFetchedModel(modelId: string) {
+  form.value.model_name = modelId
+}
+
 async function loadProviders() {
   loading.value = true
   try {
@@ -39,6 +112,7 @@ async function loadProviders() {
 
 function openCreate() {
   editingId.value = null
+  resetModelPullState()
   form.value = {
     name: '',
     provider_type: 'openai_compatible',
@@ -55,6 +129,7 @@ function openCreate() {
 
 function openEdit(p: LlmProviderItem) {
   editingId.value = p.id
+  resetModelPullState()
   form.value = {
     name: p.name,
     provider_type: p.provider_type,
@@ -242,10 +317,89 @@ onMounted(loadProviders)
                 </select>
               </div>
             </div>
-            <div><label class="block text-[#6E6558] mb-1">Base URL</label><input v-model="form.base_url" required class="sg-input w-full font-mono" /></div>
-            <div class="grid grid-cols-2 gap-3">
-              <div><label class="block text-[#6E6558] mb-1">模型名</label><input v-model="form.model_name" required class="sg-input w-full font-mono" /></div>
-              <div><label class="block text-[#6E6558] mb-1">API Key</label><input v-model="form.api_key" type="password" class="sg-input w-full font-mono" /></div>
+            <div><label class="block text-[#6E6558] mb-1">Base URL</label><input v-model="form.base_url" required placeholder="https://api.deepseek.com/v1" class="sg-input w-full font-mono" /></div>
+            <div>
+              <label class="block text-[#6E6558] mb-1">API Key</label>
+              <input
+                v-model="form.api_key"
+                type="password"
+                :placeholder="editingId !== null ? '留空则沿用已保存的加密密钥' : form.provider_type === 'ollama' ? '本地 Ollama 可留空' : 'sk-...'"
+                class="sg-input w-full font-mono"
+              />
+            </div>
+
+            <!-- Model Name + Live Model Fetch Selector Box -->
+            <div class="space-y-2">
+              <label class="block text-[#6E6558]">模型名</label>
+              <div class="flex items-center gap-2">
+                <input
+                  v-model="form.model_name"
+                  required
+                  placeholder="手填或点击右侧拉取模型"
+                  class="sg-input flex-1 font-mono"
+                />
+                <button
+                  type="button"
+                  class="sg-btn-secondary shrink-0 inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium cursor-pointer"
+                  :disabled="fetchingModels || !form.base_url.trim()"
+                  @click="handleFetchModels"
+                >
+                  <RefreshCw v-if="fetchingModels" class="w-3.5 h-3.5 animate-spin text-[#2D6A4F]" />
+                  <Download v-else class="w-3.5 h-3.5 text-[#2D6A4F]" />
+                  <span>{{ fetchingModels ? '拉取中...' : '拉取模型' }}</span>
+                </button>
+              </div>
+
+              <div class="rounded-xl border border-[#E5DCC7] bg-[#F7F2E6] p-2.5 space-y-2">
+                <div v-if="fetchError" class="text-[11px] text-[#B91C1C] leading-relaxed">
+                  {{ fetchError }}
+                </div>
+
+                <template v-else-if="fetchedModels.length > 0">
+                  <div class="flex items-center justify-between gap-2 text-[11px] text-[#6E6558]">
+                    <span>
+                      已拉取 <strong class="text-[#26221C]">{{ fetchedModels.length }}</strong> 个可用模型
+                      <span v-if="fetchLatencyMs !== null" class="text-[#968C7C]">· {{ fetchLatencyMs }} ms</span>
+                    </span>
+                    <span class="text-[#968C7C]">点击即可填入</span>
+                  </div>
+
+                  <div v-if="fetchedModels.length > 5" class="relative">
+                    <Search class="w-3.5 h-3.5 text-[#968C7C] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      v-model="modelSearch"
+                      type="text"
+                      placeholder="按关键词筛选模型（如 deepseek / qwen / gpt）"
+                      class="sg-input w-full pl-8 py-1.5 text-xs bg-[#FDFBF5]"
+                    />
+                  </div>
+
+                  <div class="max-h-36 overflow-y-auto rounded-lg border border-[#E8DFCB] bg-[#FDFBF5] divide-y divide-[#F1EBD9]">
+                    <button
+                      v-for="m in filteredModels"
+                      :key="m"
+                      type="button"
+                      class="w-full px-3 py-1.5 text-left font-mono text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                      :class="
+                        form.model_name === m
+                          ? 'bg-[#E6F2EC] text-[#2D6A4F] font-semibold'
+                          : 'text-[#3E372E] hover:bg-[#F5EEDC]'
+                      "
+                      @click="selectFetchedModel(m)"
+                    >
+                      <span class="truncate">{{ m }}</span>
+                      <Check v-if="form.model_name === m" class="w-3.5 h-3.5 shrink-0 text-[#2D6A4F]" />
+                    </button>
+                    <div v-if="filteredModels.length === 0" class="px-3 py-3 text-center text-[11px] text-[#968C7C]">
+                      无匹配「{{ modelSearch }}」的模型
+                    </div>
+                  </div>
+                </template>
+
+                <div v-else class="text-[11px] text-[#8A8070]">
+                  填写 Base URL{{ editingId === null ? ' 和 API Key' : '' }} 后点击「拉取模型」，自动读取远程可用模型列表并一键选择。
+                </div>
+              </div>
             </div>
             <div class="grid grid-cols-3 gap-3">
               <div><label class="block text-[#6E6558] mb-1">优先级</label><input v-model.number="form.priority" type="number" class="sg-input w-full" /></div>

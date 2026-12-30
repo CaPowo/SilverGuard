@@ -363,3 +363,12 @@ export interface LlmTestResultData {
   latency_ms: number | null
   error: string | null
 }
+
+export interface LlmFetchModelsData {
+  reachable: boolean
+  models: string[]
+  count: number
+  latency_ms: number | null
+  endpoint: string
+  error: string | null
+}
