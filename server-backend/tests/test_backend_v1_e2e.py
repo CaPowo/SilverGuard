@@ -416,6 +416,19 @@ async def test_dynamic_brain_commands_ack_community_shortcircuit_and_ml_full_flo
         )
     ).json()["data"]
     assert ev_blk["detected_event_type"] == "BLOCKED_LAUNCH"
+    assert ev_blk["directive"]["action"] == "FORCE_HOME_AND_WARN"
+
+    # Immediate 2nd launch within 6s debounce: throttles DB/WS event spam, STILL enforces FORCE_HOME_AND_WARN!
+    ev_blk2 = (
+        await client.post(
+            "/api/v1/elder/telemetry/window",
+            json={"package_name": "edu.hdu.demo.freeeggs", "app_name": "免费领鸡蛋", "visible_text": "主界面"},
+            headers=dev_hdr,
+        )
+    ).json()["data"]
+    assert ev_blk2["throttled"] is True
+    assert ev_blk2["event"] is None
+    assert ev_blk2["directive"]["action"] == "FORCE_HOME_AND_WARN"
 
     # TC-03 Admin lists threats, marks CONFIRMED_ROGUE -> 2nd device gets 0-Token community short-circuit!
     threats = await client.get("/api/v1/admin/intelligence/threats?page=1&page_size=10", headers=hdr_admin)

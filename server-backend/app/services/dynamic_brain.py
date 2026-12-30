@@ -277,6 +277,34 @@ async def evaluate_window_telemetry(
     debounce_sec = int(policy.get("event_rate_limit_seconds", 6))
     allowed = await ttl_store.acquire_event_throttle(str(device.id), culprit_pkg, detected_type, debounce_sec)
     if not allowed:
+        # For hard-enforcement actions (BLOCKED_LAUNCH / SETTINGS_HIJACK), rate-limiting MUST only
+        # suppress duplicate DB events and child WS spam — NEVER downgrade FORCE_HOME_AND_WARN to NOOP,
+        # otherwise rapid re-launches within the debounce window would bypass blocking!
+        if action == "FORCE_HOME_AND_WARN":
+            if detected_type == "BLOCKED_LAUNCH":
+                title = f"已自动拦截黑名单应用：{culprit_name}"
+                msg = f"《{culprit_name}》已被您的家人加入拦截保护，守护盾已帮您安全关闭。"
+                speech = f"“{culprit_name}”已经被您的子女标记为危险软件，守护盾已帮您安全关闭。"
+                risk_lvl = "HIGH"
+            else:
+                title = f"拦截设置劫持诱导：{culprit_name} 引导进入系统敏感设置"
+                msg = f"《{culprit_name}》正在引导进入系统敏感设置，守护盾已强制返回安全桌面。"
+                speech = f"危险！“{culprit_name}”正在诱骗您修改手机重要设置，守护盾已帮您返回安全桌面！"
+                risk_lvl = "CRITICAL"
+            return {
+                "throttled": True,
+                "detected_event_type": detected_type,
+                "health_score": int(device.health_score),
+                "directive": {
+                    "action": "FORCE_HOME_AND_WARN",
+                    "risk_level": risk_lvl,
+                    "title": title,
+                    "message": msg,
+                    "elder_speech": speech,
+                    "event_id": None,
+                },
+                "event": None,
+            }
         return _noop_result(int(device.health_score), throttled=True)
 
     ai_res = await _enrich_dynamic_event(
