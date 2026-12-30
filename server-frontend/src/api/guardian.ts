@@ -57,4 +57,9 @@ export const guardianApi = {
 
   handleEvent: (eventId: number) =>
     apiPost<{ event: SecurityEventItem }>(`/api/v1/guardian/events/${eventId}/handle`),
+
+  removeDeviceApp: (deviceId: string, packageName: string) =>
+    apiDelete<{ removed: boolean; package_name: string; health_score: number }>(
+      `/api/v1/guardian/devices/${deviceId}/apps/${encodeURIComponent(packageName)}`
+    ),
 }

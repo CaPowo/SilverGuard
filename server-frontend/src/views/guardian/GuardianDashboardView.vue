@@ -262,6 +262,23 @@ async function markEventHandled(ev: SecurityEventItem) {
   }
 }
 
+async function removeUninstalledApp(app: AppAuditItem) {
+  if (!selectedDeviceId.value) return
+  const ok = window.confirm(`确认「${app.app_name}」已在长辈手机上卸载，并从体检列表中移除该记录吗？`)
+  if (!ok) return
+  actionBusyKey.value = `remove:${app.package_name}`
+  try {
+    await guardianApi.removeDeviceApp(selectedDeviceId.value, app.package_name)
+    if (selectedApp.value?.package_name === app.package_name) {
+      selectedApp.value = null
+    }
+    toast.success(`已移除「${app.app_name}」记录`)
+    await fetchDevices(selectedDeviceId.value)
+  } finally {
+    actionBusyKey.value = ''
+  }
+}
+
 let unsubscribeWs: (() => void) | null = null
 
 onMounted(async () => {
@@ -879,32 +896,45 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="px-6 py-4 border-t border-[#ECE4D2] bg-[#FAF6EC] flex items-center justify-between gap-2">
-          <button
-            type="button"
-            class="sg-btn-secondary px-3.5 py-2 text-xs cursor-pointer"
-            @click="
-              sendVoiceWarning(
-                selectedApp.elder_speech || `提醒您，「${selectedApp.app_name}」存在风险，请勿打开或授权！`
-              )
-            "
-          >
-            发语音提醒
-          </button>
-          <div class="flex items-center gap-2">
+        <div class="px-6 py-4 border-t border-[#ECE4D2] bg-[#FAF6EC] space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
             <button
               type="button"
               class="sg-btn-secondary px-3.5 py-2 text-xs cursor-pointer"
-              @click="sendAppControl(selectedApp, 'TRUST_APP')"
+              @click="
+                sendVoiceWarning(
+                  selectedApp.elder_speech || `提醒您，「${selectedApp.app_name}」存在风险，请勿打开或授权！`
+                )
+              "
             >
-              设为信任
+              发语音提醒
             </button>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                class="sg-btn-secondary px-3.5 py-2 text-xs cursor-pointer"
+                @click="sendAppControl(selectedApp, 'TRUST_APP')"
+              >
+                设为信任
+              </button>
+              <button
+                type="button"
+                class="px-4 py-2 rounded-xl text-xs font-semibold bg-[#B91C1C] text-[#FDFBF5] hover:bg-[#991B1B] cursor-pointer"
+                @click="sendAppControl(selectedApp, 'BLOCK_APP')"
+              >
+                远程拉黑
+              </button>
+            </div>
+          </div>
+          <div class="flex justify-end">
             <button
               type="button"
-              class="px-4 py-2 rounded-xl text-xs font-semibold bg-[#B91C1C] text-[#FDFBF5] hover:bg-[#991B1B] cursor-pointer"
-              @click="sendAppControl(selectedApp, 'BLOCK_APP')"
+              class="inline-flex items-center gap-1 text-xs text-[#968C7C] hover:text-[#B91C1C] transition-colors cursor-pointer"
+              :disabled="actionBusyKey === `remove:${selectedApp.package_name}`"
+              @click="removeUninstalledApp(selectedApp)"
             >
-              远程拉黑
+              <Trash2 class="w-3.5 h-3.5" />
+              已在手机卸载？清除此条记录
             </button>
           </div>
         </div>
