@@ -506,6 +506,10 @@ async def test_dynamic_brain_commands_ack_community_shortcircuit_and_ml_full_flo
     hb2 = await client.post("/api/v1/elder/heartbeat", json={"guard_enabled": True}, headers=dev_hdr)
     assert "edu.hdu.demo.freeeggs" in hb2.json()["data"]["blocked_packages"]
 
+    # DELETE /elder/apps/{package_name} removes uninstalled app cleanly
+    del_app = await client.delete("/api/v1/elder/apps/com.nonexistent.temp", headers=dev_hdr)
+    assert del_app.status_code == 200 and del_app.json()["data"]["removed"] is False
+
     # Blocked launch triggers 0-token FORCE_HOME_AND_WARN
     ev_blk = (
         await client.post(

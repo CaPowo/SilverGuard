@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
@@ -20,6 +20,7 @@ from app.models.entities import (
     DeviceBindingLog,
     ElderDevice,
     RemoteCommand,
+    SecurityEvent,
     User,
 )
 from app.schemas.device import (
@@ -307,6 +308,33 @@ async def upload_device_app_scan(
             high_risk_audits.append(audit_obj)
             await aggregate_threat_intelligence_from_audit(db, audit_obj)
 
+    # Prune uninstalled apps from device audit list during full scans (explicit full_scan=True or >=5-app full sweep)
+    removed_packages: list[str] = []
+    if req.full_scan or len(req.apps) >= 5:
+        submitted_pkgs = {a.package_name for a in req.apps}
+        existing_pkgs = list(
+            (await db.execute(select(AppAudit.package_name).where(AppAudit.device_id == device.id))).scalars().all()
+        )
+        stale_pkgs = [p for p in existing_pkgs if p not in submitted_pkgs]
+        if stale_pkgs:
+            removed_packages = stale_pkgs
+            await db.execute(
+                delete(AppAudit).where(
+                    AppAudit.device_id == device.id,
+                    AppAudit.package_name.in_(stale_pkgs),
+                )
+            )
+            await db.execute(
+                update(SecurityEvent)
+                .where(
+                    SecurityEvent.device_id == device.id,
+                    SecurityEvent.package_name.in_(stale_pkgs),
+                    SecurityEvent.handled.is_(False),
+                )
+                .values(handled=True, handled_at=datetime.now(timezone.utc))
+            )
+            await db.flush()
+
     health_score = await recalculate_device_health_score(db, device.id)
     saved_audits.sort(key=lambda a: a.risk_score, reverse=True)
     cost_metrics = compute_cost_metrics(saved_audits)
@@ -331,6 +359,7 @@ async def upload_device_app_scan(
             "device_id": str(device.id),
             "health_score": health_score,
             "high_risk_count": len(high_risk_audits),
+            "removed_packages": removed_packages,
             "cost_metrics": cost_metrics,
             "top_risk_app": serialize_audit(high_risk_audits[0]) if high_risk_audits else None,
         },
@@ -342,10 +371,53 @@ async def upload_device_app_scan(
             "high_risk_count": len(high_risk_audits),
             "auto_blocked_packages": auto_blocked_packages,
             "blocked_packages": all_blocked_packages,
+            "removed_packages": removed_packages,
             "cost_metrics": cost_metrics,
             "apps": [serialize_audit(a) for a in saved_audits],
         }
     )
+
+
+@router.delete("/apps/{package_name}")
+async def report_app_uninstalled(
+    package_name: str,
+    device: ElderDevice = Depends(get_current_device),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Called immediately on ACTION_PACKAGE_REMOVED so uninstalled apps vanish from Elder/Child/Web UIs live."""
+    pkg = package_name.strip()
+    existing = (
+        await db.execute(
+            select(AppAudit).where(AppAudit.device_id == device.id, AppAudit.package_name == pkg)
+        )
+    ).scalar_one_or_none()
+    removed = False
+    if existing:
+        await db.delete(existing)
+        removed = True
+    await db.execute(
+        update(SecurityEvent)
+        .where(
+            SecurityEvent.device_id == device.id,
+            SecurityEvent.package_name == pkg,
+            SecurityEvent.handled.is_(False),
+        )
+        .values(handled=True, handled_at=datetime.now(timezone.utc))
+    )
+    await db.flush()
+    health_score = await recalculate_device_health_score(db, device.id)
+
+    await ws_manager.notify_device_guardians_and_admins(
+        db,
+        device.id,
+        {
+            "type": "SCAN_COMPLETED",
+            "device_id": str(device.id),
+            "health_score": health_score,
+            "removed_packages": [pkg] if removed else [],
+        },
+    )
+    return ok_response({"removed": removed, "package_name": pkg, "health_score": health_score})
 
 
 @router.post("/telemetry/window")

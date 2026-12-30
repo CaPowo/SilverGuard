@@ -38,7 +38,8 @@ class ScannedAppIn(BaseModel):
 
 
 class AppScanReq(BaseModel):
-    apps: list[ScannedAppIn] = Field(..., min_length=1)
+    apps: list[ScannedAppIn] = Field(default_factory=list)
+    full_scan: bool = False
 
 
 class WindowTelemetryReq(BaseModel):
