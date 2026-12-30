@@ -191,6 +191,9 @@ class ElderGuardForegroundService : Service() {
                         }
                         prefs.boundGuardians = names
                         RuntimeBus.updateBoundGuardians(names)
+                        val blockedSet = res.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                        prefs.blockedPackages = blockedSet
+                        RuntimeBus.updateBlockedPackages(blockedSet)
                     } catch (_: Exception) {
                         // Retry on next heartbeat cycle
                     }
@@ -410,13 +413,37 @@ class ElderGuardForegroundService : Service() {
                 )
             }
             "BLOCK_APP" -> {
-                val name = cmd.targetAppName?.takeIf { it.isNotBlank() } ?: cmd.targetPackage ?: "可疑应用"
+                val pkg = cmd.targetPackage?.trim().orEmpty()
+                if (pkg.isNotBlank()) {
+                    val updated = SilverGuardApp.instance.prefs.blockedPackages + pkg
+                    SilverGuardApp.instance.prefs.blockedPackages = updated
+                    RuntimeBus.updateBlockedPackages(updated)
+                }
+                val name = cmd.targetAppName?.takeIf { it.isNotBlank() } ?: pkg.ifBlank { "可疑应用" }
                 val text = "家人已将《$name》加入拦截保护，如再次打开守护盾将自动为您关闭。"
                 RuntimeBus.addElderRecord("已开启应用拦截", text, "HIGH")
-                SpeechHelper.speak(applicationContext, text)
+                if (pkg.isNotBlank() && SilverGuardAccessibilityService.currentForegroundPackage == pkg) {
+                    executeDirective(
+                        DirectiveDto(
+                            action = "FORCE_HOME_AND_WARN",
+                            riskLevel = "HIGH",
+                            title = "已自动拦截风险应用：$name",
+                            message = text,
+                            elderSpeech = text
+                        )
+                    )
+                } else {
+                    SpeechHelper.speak(applicationContext, text)
+                }
             }
             "TRUST_APP" -> {
-                val name = cmd.targetAppName?.takeIf { it.isNotBlank() } ?: cmd.targetPackage ?: "该应用"
+                val pkg = cmd.targetPackage?.trim().orEmpty()
+                if (pkg.isNotBlank()) {
+                    val updated = SilverGuardApp.instance.prefs.blockedPackages - pkg
+                    SilverGuardApp.instance.prefs.blockedPackages = updated
+                    RuntimeBus.updateBlockedPackages(updated)
+                }
+                val name = cmd.targetAppName?.takeIf { it.isNotBlank() } ?: pkg.ifBlank { "该应用" }
                 RuntimeBus.addElderRecord("已标记信任应用", "家人已将《$name》标记为信任应用。", "SAFE")
             }
             "TRIGGER_SCAN" -> {
@@ -487,7 +514,14 @@ class ElderGuardForegroundService : Service() {
         }
 
         fun isAccessibilityEnabled(context: Context): Boolean {
+            if (SilverGuardAccessibilityService.isServiceRunning) return true
             return try {
+                val masterEnabled = Settings.Secure.getInt(
+                    context.contentResolver,
+                    Settings.Secure.ACCESSIBILITY_ENABLED,
+                    0
+                ) == 1
+                if (!masterEnabled) return false
                 val expected = ComponentName(context, SilverGuardAccessibilityService::class.java).flattenToString()
                 val enabled = Settings.Secure.getString(
                     context.contentResolver,

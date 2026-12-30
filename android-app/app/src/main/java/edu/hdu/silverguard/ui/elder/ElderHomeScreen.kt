@@ -117,6 +117,12 @@ fun ElderHomeScreen(
                 } else {
                     val res = api.uploadAppScan(apps)
                     RuntimeBus.updateElderScan(res.healthScore, res.apps)
+                    val blockedFromScan = res.apps.filter { it.controlStatus == "BLOCKED" }.map { it.packageName }
+                    if (blockedFromScan.isNotEmpty()) {
+                        val merged = prefs.blockedPackages + blockedFromScan
+                        prefs.blockedPackages = merged
+                        RuntimeBus.updateBlockedPackages(merged)
+                    }
                     activeTab = 0
                     if (res.highRiskCount > 0) {
                         statusBanner = "体检完成：发现 ${res.highRiskCount} 个需要留意的风险软件"
@@ -175,6 +181,9 @@ fun ElderHomeScreen(
                 }
                 prefs.boundGuardians = names
                 RuntimeBus.updateBoundGuardians(names)
+                val blockedSet = hb.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                prefs.blockedPackages = blockedSet
+                RuntimeBus.updateBlockedPackages(blockedSet)
             } catch (_: Exception) {
             }
         }
@@ -406,7 +415,7 @@ fun ElderHomeScreen(
                             color = SgColors.Amber
                         )
                         Text(
-                            text = "开启「无障碍 · 银龄守护盾」后，遇到骗人领奖弹窗或乱跳设置页会自动帮您拦住并语音提醒。",
+                            text = "开启「无障碍 · 银龄守护盾」后，已被家人拉黑的风险软件将自动拦住打不开，遇到骗人弹窗或乱跳设置页也会自动退回桌面并语音提醒。",
                             fontSize = 15.sp,
                             color = SgColors.InkPrimary,
                             lineHeight = 22.sp

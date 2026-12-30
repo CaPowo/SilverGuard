@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.os.Build
 import edu.hdu.silverguard.data.ApiClient
 import edu.hdu.silverguard.data.PrefsStore
+import edu.hdu.silverguard.data.RuntimeBus
 
 class SilverGuardApp : Application() {
     lateinit var prefs: PrefsStore
@@ -18,6 +19,8 @@ class SilverGuardApp : Application() {
         instance = this
         prefs = PrefsStore(this)
         api = ApiClient(prefs)
+        RuntimeBus.updateBoundGuardians(prefs.boundGuardians)
+        RuntimeBus.updateBlockedPackages(prefs.blockedPackages)
         createNotificationChannels()
     }
 

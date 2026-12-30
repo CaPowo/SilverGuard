@@ -32,6 +32,10 @@ object RuntimeBus {
     private val _boundGuardians = MutableStateFlow<List<String>>(emptyList())
     val boundGuardians = _boundGuardians.asStateFlow()
 
+    // Authoritative server-synced blocklist (populated by heartbeat + BLOCK_APP/TRUST_APP commands)
+    private val _blockedPackages = MutableStateFlow<Set<String>>(emptySet())
+    val blockedPackages = _blockedPackages.asStateFlow()
+
     private val _elderApps = MutableStateFlow<List<AppAuditDto>>(emptyList())
     val elderApps = _elderApps.asStateFlow()
 
@@ -82,8 +86,32 @@ object RuntimeBus {
         _boundGuardians.value = names
     }
 
+    fun updateBlockedPackages(packages: Collection<String>) {
+        _blockedPackages.value = packages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    }
+
+    fun addBlockedPackage(pkg: String) {
+        val clean = pkg.trim()
+        if (clean.isNotBlank()) _blockedPackages.value = _blockedPackages.value + clean
+    }
+
+    fun removeBlockedPackage(pkg: String) {
+        val clean = pkg.trim()
+        if (clean.isNotBlank()) _blockedPackages.value = _blockedPackages.value - clean
+    }
+
+    @Volatile
+    private var lastRecordKey: String = ""
+    @Volatile
+    private var lastRecordAtMs: Long = 0L
+
     fun addElderRecord(title: String, message: String, riskLevel: String, isFamilyVoice: Boolean = false) {
-        val now = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val nowMs = System.currentTimeMillis()
+        val dedupKey = "$title|$riskLevel"
+        if (dedupKey == lastRecordKey && (nowMs - lastRecordAtMs) < 3_000L) return
+        lastRecordKey = dedupKey
+        lastRecordAtMs = nowMs
+        val now = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(nowMs))
         val item = ElderGuardRecord(now, title, message, riskLevel, isFamilyVoice)
         _elderRecords.value = (listOf(item) + _elderRecords.value).take(30)
     }

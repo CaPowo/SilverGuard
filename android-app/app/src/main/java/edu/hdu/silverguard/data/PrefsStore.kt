@@ -69,6 +69,15 @@ class PrefsStore(context: Context) {
             ?: emptyList()
         set(value) = prefs.edit().putString(KEY_BOUND_GUARDIANS, value.joinToString("|")).apply()
 
+    var blockedPackages: Set<String>
+        get() = (prefs.getStringSet(KEY_BLOCKED_PACKAGES, emptySet()) ?: emptySet())
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+        set(value) = prefs.edit()
+            .putStringSet(KEY_BLOCKED_PACKAGES, value.map { it.trim() }.filter { it.isNotBlank() }.toSet())
+            .apply()
+
     fun hasElderCredentials(): Boolean = !deviceId.isNullOrBlank() && !deviceToken.isNullOrBlank()
 
     fun clearElderCredentials() {
@@ -76,6 +85,7 @@ class PrefsStore(context: Context) {
             .remove(KEY_DEVICE_ID)
             .remove(KEY_DEVICE_TOKEN)
             .remove(KEY_BOUND_GUARDIANS)
+            .remove(KEY_BLOCKED_PACKAGES)
             .apply()
     }
 
@@ -151,6 +161,7 @@ class PrefsStore(context: Context) {
         private const val KEY_ELDER_NAME = "elder_name"
         private const val KEY_TTS_ENABLED = "elder_tts_enabled"
         private const val KEY_BOUND_GUARDIANS = "elder_bound_guardians"
+        private const val KEY_BLOCKED_PACKAGES = "elder_blocked_packages"
         private const val KEY_ACCESS_TOKEN = "child_access_token"
         private const val KEY_REFRESH_TOKEN = "child_refresh_token"
         private const val KEY_USER_ID = "child_user_id"

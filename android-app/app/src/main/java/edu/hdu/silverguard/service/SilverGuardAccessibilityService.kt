@@ -38,6 +38,9 @@ class SilverGuardAccessibilityService : AccessibilityService() {
 
     private var lastSignature: String = ""
     private var lastSentAtMs: Long = 0L
+    private var lastEnforcedBlockedPkg: String = ""
+    private var lastEnforcedHomeAtMs: Long = 0L
+    private var lastEnforcedOverlayAtMs: Long = 0L
     private val recentPackages = ArrayDeque<String>(6)
     private var overlayView: View? = null
 
@@ -52,8 +55,18 @@ class SilverGuardAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        isServiceRunning = true
         RuntimeBus.setAccessibilityActive(true)
+        val prefs = SilverGuardApp.instance.prefs
+        RuntimeBus.updateBlockedPackages(prefs.blockedPackages)
         SpeechHelper.init(this)
+
+        if (prefs.role == AppRole.ELDER && prefs.hasElderCredentials() && ElderGuardForegroundService.activeInstance == null) {
+            try {
+                ElderGuardForegroundService.start(applicationContext)
+            } catch (_: Exception) {
+            }
+        }
 
         directiveCollectorJob?.cancel()
         directiveCollectorJob = scope.launch {
@@ -71,6 +84,7 @@ class SilverGuardAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString()?.trim().orEmpty()
         if (pkg.isBlank() || pkg in ignoredPackages) return
 
+        currentForegroundPackage = pkg
         val className = event.className?.toString()?.trim().orEmpty()
         val now = System.currentTimeMillis()
 
@@ -80,6 +94,64 @@ class SilverGuardAccessibilityService : AccessibilityService() {
             recentPackages.addLast(pkg)
         }
         val jumpChain = recentPackages.joinToString(" -> ")
+
+        // Instant server-authorized blocklist actuation (<10ms FORCE_HOME, immune to network lag or 6s throttle).
+        // Still reports TELEMETRY_WINDOW to backend so DB logs BLOCKED_LAUNCH & alerts bound guardians live.
+        val blockedSet = RuntimeBus.blockedPackages.value.ifEmpty { prefs.blockedPackages }
+        if (pkg in blockedSet) {
+            val appName = resolveAppLabel(pkg)
+            if (now - lastEnforcedHomeAtMs >= 300L || pkg != lastEnforcedBlockedPkg) {
+                lastEnforcedHomeAtMs = now
+                mainHandler.post {
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                }
+                // Secondary guard in case splash -> main Activity finishes launching mid-transition
+                mainHandler.postDelayed({
+                    if (currentForegroundPackage in RuntimeBus.blockedPackages.value) {
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                    }
+                }, 380L)
+            }
+            if (pkg != lastEnforcedBlockedPkg || (now - lastEnforcedOverlayAtMs) >= 2_500L) {
+                lastEnforcedBlockedPkg = pkg
+                lastEnforcedOverlayAtMs = now
+                val speech = "“$appName”已经被您的家人标记为危险软件，守护盾已帮您安全关闭。"
+                val msg = "《$appName》已被您的家人加入拦截保护，守护盾已为您自动退回安全桌面。"
+                RuntimeBus.addElderRecord(
+                    title = "已自动拦截黑名单应用：$appName",
+                    message = msg,
+                    riskLevel = "HIGH"
+                )
+                mainHandler.post {
+                    showProtectionOverlay(
+                        DirectiveDto(
+                            action = "FORCE_HOME_AND_WARN",
+                            riskLevel = "HIGH",
+                            title = "已自动拦截风险应用：$appName",
+                            message = msg,
+                            elderSpeech = speech
+                        ),
+                        isFamilyCard = false
+                    )
+                    SpeechHelper.speak(this@SilverGuardAccessibilityService, speech)
+                }
+            }
+            val blockSig = "BLOCKED|$pkg"
+            if (blockSig != lastSignature || (now - lastSentAtMs) >= 1_500L) {
+                lastSignature = blockSig
+                lastSentAtMs = now
+                dispatchTelemetry(
+                    WindowTelemetryReq(
+                        packageName = pkg,
+                        appName = appName,
+                        className = className,
+                        visibleText = "已拦截黑名单应用启动",
+                        jumpChain = jumpChain
+                    )
+                )
+            }
+            return
+        }
 
         // Extract raw visible text safely from active window (bounded BFS <= 45 nodes, <= 1500 chars)
         val textBuilder = StringBuilder()
@@ -107,14 +179,18 @@ class SilverGuardAccessibilityService : AccessibilityService() {
         lastSentAtMs = now
 
         val appName = resolveAppLabel(pkg)
-        val req = WindowTelemetryReq(
-            packageName = pkg,
-            appName = appName,
-            className = className,
-            visibleText = visibleText,
-            jumpChain = jumpChain
+        dispatchTelemetry(
+            WindowTelemetryReq(
+                packageName = pkg,
+                appName = appName,
+                className = className,
+                visibleText = visibleText,
+                jumpChain = jumpChain
+            )
         )
+    }
 
+    private fun dispatchTelemetry(req: WindowTelemetryReq) {
         val fg = ElderGuardForegroundService.activeInstance
         if (fg != null) {
             fg.sendWindowTelemetry(req)
@@ -142,6 +218,8 @@ class SilverGuardAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        isServiceRunning = false
+        currentForegroundPackage = ""
         RuntimeBus.setAccessibilityActive(false)
         removeOverlay()
         directiveCollectorJob?.cancel()
@@ -152,6 +230,15 @@ class SilverGuardAccessibilityService : AccessibilityService() {
     private fun executeCloudDirective(directive: DirectiveDto) {
         when (directive.action) {
             "FORCE_HOME_AND_WARN" -> {
+                val recentlyBlockedLocally =
+                    (System.currentTimeMillis() - lastEnforcedOverlayAtMs) < 3_000L &&
+                        directive.title.contains("黑名单")
+                if (recentlyBlockedLocally) {
+                    if (currentForegroundPackage in RuntimeBus.blockedPackages.value) {
+                        performGlobalAction(GLOBAL_ACTION_HOME)
+                    }
+                    return
+                }
                 performGlobalAction(GLOBAL_ACTION_HOME)
                 showProtectionOverlay(directive, isFamilyCard = false)
                 if (directive.elderSpeech.isNotBlank()) {
@@ -352,4 +439,14 @@ class SilverGuardAccessibilityService : AccessibilityService() {
 
     private fun dp(value: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
+
+    companion object {
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
+
+        @Volatile
+        var currentForegroundPackage: String = ""
+            private set
+    }
 }
