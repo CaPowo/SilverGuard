@@ -299,10 +299,11 @@ def build_sklearn_estimator(algorithm: str, n_samples: int = 1000) -> Any:
         )
     if algorithm == "gbdt":
         return GradientBoostingClassifier(
-            n_estimators=150,
-            learning_rate=0.06,
+            n_estimators=180,
+            learning_rate=0.05,
             max_depth=4 if n_samples >= 200 else 3,
             subsample=0.8 if n_samples >= 200 else 1.0,
+            max_features=0.6 if n_samples >= 200 else None,
             min_samples_leaf=5 if n_samples >= 200 else 1,
             random_state=42,
         )

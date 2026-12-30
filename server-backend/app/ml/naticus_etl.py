@@ -22,13 +22,23 @@ from typing import Any
 
 NATICUS_UCI_URL = "https://archive.ics.uci.edu/static/public/722/data.csv"
 
-# Keep ONLY universal AOSP standard permissions + INSTALL_SHORTCUT (zero GMS / overseas OEM bias)
+# Keep ONLY universal AOSP standard permissions + INSTALL_SHORTCUT (zero GMS / overseas OEM bias).
+# Exclude temporally confounded post-2017/storage columns in 2010-2019 NATICUSdroid:
+#   - READ_EXTERNAL_STORAGE (mal 17.6% vs ben 49.2% — Android 4.1 temporal artifact)
+#   - REQUEST_INSTALL_PACKAGES (mal 0.0% vs ben 5.4% — Android 8.0 Oreo temporal artifact!)
 ALLOWED_NON_AOSP_COLS = {
     "com.android.launcher.permission.INSTALL_SHORTCUT",
+}
+TEMPORAL_CONFOUNDED_COLS = {
+    "android.permission.READ_EXTERNAL_STORAGE",
+    "android.permission.WRITE_EXTERNAL_STORAGE",
+    "android.permission.REQUEST_INSTALL_PACKAGES",
 }
 
 
 def is_universal_android_perm(col: str) -> bool:
+    if col in TEMPORAL_CONFOUNDED_COLS:
+        return False
     if col in ALLOWED_NON_AOSP_COLS:
         return True
     if col == "android.permission.android.permission.READ_PHONE_STATE":

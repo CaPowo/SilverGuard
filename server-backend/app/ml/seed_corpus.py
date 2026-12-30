@@ -41,6 +41,30 @@ P_READ_EXT = "android.permission.READ_EXTERNAL_STORAGE"
 P_WRITE_EXT = "android.permission.WRITE_EXTERNAL_STORAGE"
 P_WAKE = "android.permission.WAKE_LOCK"
 P_VIBRATE = "android.permission.VIBRATE"
+P_QUERY_ALL = "android.permission.QUERY_ALL_PACKAGES"
+P_USAGE = "android.permission.PACKAGE_USAGE_STATS"
+P_IGNORE_BATT = "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+P_FULLSCREEN = "android.permission.USE_FULL_SCREEN_INTENT"
+P_FG_SVC = "android.permission.FOREGROUND_SERVICE"
+P_BT = "android.permission.BLUETOOTH"
+P_MOD_AUDIO = "android.permission.MODIFY_AUDIO_SETTINGS"
+P_CHG_NET = "android.permission.CHANGE_NETWORK_STATE"
+P_GET_ACC = "android.permission.GET_ACCOUNTS"
+P_USER_PRESENT = "android.permission.RECEIVE_USER_PRESENT"
+P_READ_SYNC = "android.permission.READ_SYNC_SETTINGS"
+P_WRITE_SYNC = "android.permission.WRITE_SYNC_SETTINGS"
+P_CLEAR_CACHE = "android.permission.CLEAR_APP_CACHE"
+P_FLASH = "android.permission.FLASHLIGHT"
+P_NFC = "android.permission.NFC"
+P_FINGER = "android.permission.USE_FINGERPRINT"
+P_MANAGE_EXT = "android.permission.MANAGE_EXTERNAL_STORAGE"
+
+# Realistic normal commercial Android SDK background permissions (shared by BOTH modern legit
+# super-apps and modern commercial store adware/cleaners, eliminating permission-count shortcuts).
+_COMMERCIAL_SDK_NORMAL = [
+    P_NET, P_NET_STATE, P_WIFI_STATE, P_WAKE, P_VIBRATE, P_FG_SVC,
+    P_BT, P_MOD_AUDIO, P_CHG_NET, P_GET_ACC, P_USER_PRESENT, P_READ_SYNC, P_WRITE_SYNC,
+]
 
 
 def _make(
@@ -71,16 +95,16 @@ def _build_seed_corpus() -> list[dict[str, Any]]:
     # =========================================================================
     r1_names = [
         ("edu.hdu.demo.freeeggs", "天天免费领鸡蛋"),
-        ("com.free.eggs.gift01", "每日签到领鸡蛋"),
+        ("com.free.eggs.gift01", "领鸡蛋"),
         ("com.free.eggs.gift02", "社区福利免费领鸡蛋"),
-        ("com.free.oil.bonus01", "天天领米面油"),
+        ("com.free.oil.bonus01", "领米面"),
         ("com.free.oil.bonus02", "免费送5斤大米"),
-        ("com.cash.walk.step01", "走路赚钱极速版"),
+        ("com.cash.walk.step01", "走路赚"),
         ("com.cash.walk.step02", "天天计步领红包"),
-        ("com.cash.walk.step03", "开心走路赚金币"),
+        ("com.cash.walk.step03", "赚金币"),
         ("com.cash.walk.step04", "每日步数领现金"),
-        ("com.cash.walk.step05", "健康计步领100元"),
-        ("com.redpkt.grab01", "天天抢大额红包"),
+        ("com.cash.walk.step05", "领现金"),
+        ("com.redpkt.grab01", "抢红包"),
         ("com.redpkt.grab02", "免费领888元红包"),
         ("com.redpkt.grab03", "看视频赚钱红包版"),
         ("com.redpkt.grab04", "刷视频领现金极速版"),
@@ -132,12 +156,13 @@ def _build_seed_corpus() -> list[dict[str, Any]]:
         ("com.alarm.fake01", "大字闹钟领福利"),
     ]
     r1_perm_profiles = [
-        ([P_NET, P_READ_SMS, P_RECV_SMS, P_CONTACTS, P_CALL_LOG, P_OVERLAY, P_INSTALL, P_BOOT, P_PHONE, P_SHORTCUT], ["CLIPBOARD_ACCESS", "开机自启广播"]),
-        ([P_NET, P_READ_SMS, P_OVERLAY, P_INSTALL, P_BOOT, P_GET_TASKS, P_PHONE, P_WRITE_EXT], ["CLIPBOARD_ACCESS"]),
-        ([P_NET, P_CONTACTS, P_CALL_LOG, P_OVERLAY, P_ACC, P_BOOT, P_WRITE_SETTINGS, P_PHONE], ["开机自启广播"]),
+        # Mix of classic IMEI-era (with READ_PHONE_STATE) & modern Android 10+ (without READ_PHONE_STATE)
+        ([P_NET, P_NET_STATE, P_READ_SMS, P_RECV_SMS, P_CONTACTS, P_CALL_LOG, P_OVERLAY, P_INSTALL, P_BOOT, P_PHONE, P_SHORTCUT], ["CLIPBOARD_ACCESS", "开机自启广播"]),
+        ([P_NET, P_NET_STATE, P_WIFI_STATE, P_WAKE, P_READ_SMS, P_OVERLAY, P_INSTALL, P_BOOT, P_GET_TASKS, P_QUERY_ALL, P_IGNORE_BATT], ["CLIPBOARD_ACCESS"]),
+        ([P_NET, P_CONTACTS, P_CALL_LOG, P_OVERLAY, P_ACC, P_BOOT, P_WRITE_SETTINGS, P_FULLSCREEN, P_FG_SVC], ["开机自启广播"]),
         ([P_NET, P_READ_SMS, P_SEND_SMS, P_RECV_SMS, P_PHONE, P_INSTALL, P_BOOT, P_KEYGUARD], ["CLIPBOARD_ACCESS"]),
-        ([P_NET, P_OVERLAY, P_INSTALL, P_SHORTCUT, P_GET_TASKS, P_KILL_BG, P_BOOT, P_PHONE, P_LOC_FINE], ["开机自启广播"]),
-        ([P_NET, P_READ_SMS, P_CONTACTS, P_AUDIO, P_LOC_FINE, P_OVERLAY, P_WRITE_SETTINGS, P_PHONE], ["CLIPBOARD_ACCESS"]),
+        ([P_NET, P_WIFI_STATE, P_VIBRATE, P_OVERLAY, P_INSTALL, P_SHORTCUT, P_GET_TASKS, P_KILL_BG, P_BOOT, P_LOC_FINE, P_QUERY_ALL], ["开机自启广播"]),
+        ([P_NET, P_READ_SMS, P_CONTACTS, P_AUDIO, P_LOC_FINE, P_OVERLAY, P_WRITE_SETTINGS, P_PHONE, P_USAGE], ["CLIPBOARD_ACCESS"]),
     ]
     for i, (pkg, name) in enumerate(r1_names):
         perms, behs = r1_perm_profiles[i % len(r1_perm_profiles)]
@@ -147,20 +172,20 @@ def _build_seed_corpus() -> list[dict[str, Any]]:
     # R2: 60 Rogue Store-Distributed Adware/Cleaners (Hard Positives: is_sideloaded=False!)
     # =========================================================================
     r2_names = [
-        ("com.store.clean.master01", "强力清理大师"),
-        ("com.store.clean.master02", "极速清理管家"),
+        ("com.store.clean.master01", "清理王"),
+        ("com.store.clean.master02", "清理宝"),
         ("com.store.clean.master03", "全能垃圾清理王"),
-        ("com.store.clean.master04", "手机深度清理专家"),
+        ("com.store.clean.master04", "极速清"),
         ("com.store.clean.master05", "微信专清极速版"),
-        ("com.store.clean.master06", "一键加速清理宝"),
+        ("com.store.clean.master06", "清理盾"),
         ("com.store.clean.master07", "大字版清理大师"),
         ("com.store.clean.master08", "超强内存清理神器"),
         ("com.store.clean.master09", "手机瘦身清理助手"),
         ("com.store.clean.master10", "安心清理卫士"),
-        ("com.store.power.saver01", "超强省电王"),
-        ("com.store.power.saver02", "极速省电大师"),
+        ("com.store.power.saver01", "省电王"),
+        ("com.store.power.saver02", "省电宝"),
         ("com.store.power.saver03", "电池修复省电宝"),
-        ("com.store.power.saver04", "手机降温神器"),
+        ("com.store.power.saver04", "降温王"),
         ("com.store.power.saver05", "极速降温大师"),
         ("com.store.power.saver06", "电池健康优化管家"),
         ("com.store.wifi.key01", "WiFi万能极速钥匙"),
@@ -209,13 +234,15 @@ def _build_seed_corpus() -> list[dict[str, Any]]:
         ("com.store.health.ad02", "中医经络养生宝"),
     ]
     r2_perm_profiles = [
-        # Classic domestic store adware: NO SMS, NO sideload, heavy overlay/boot/shortcut/get_tasks/write_settings/kill_bg
-        ([P_NET, P_NET_STATE, P_WIFI_STATE, P_OVERLAY, P_BOOT, P_SHORTCUT, P_GET_TASKS, P_WRITE_SETTINGS, P_KILL_BG, P_PHONE, P_WRITE_EXT], ["开机自启广播"]),
-        ([P_NET, P_OVERLAY, P_ACC, P_BOOT, P_GET_TASKS, P_KILL_BG, P_KEYGUARD, P_PHONE, P_INSTALL], ["开机自启广播", "频繁拉起广告页"]),
-        ([P_NET, P_OVERLAY, P_INSTALL, P_BOOT, P_SHORTCUT, P_CHANGE_WIFI, P_LOC_FINE, P_LOC_COARSE, P_PHONE, P_WRITE_EXT], ["开机自启广播"]),
-        ([P_NET, P_OVERLAY, P_WRITE_SETTINGS, P_KEYGUARD, P_GET_TASKS, P_BOOT, P_PHONE, P_READ_EXT, P_WRITE_EXT, P_WAKE], ["后台保活唤醒"]),
-        ([P_NET, P_OVERLAY, P_SHORTCUT, P_INSTALL, P_ACC, P_BOOT, P_PHONE, P_CONTACTS], ["CLIPBOARD_ACCESS", "开机自启广播"]),
-        ([P_NET, P_OVERLAY, P_GET_TASKS, P_KILL_BG, P_BOOT, P_WRITE_SETTINGS, P_CHANGE_WIFI, P_PHONE, P_LOC_COARSE], ["频繁拉起广告页"]),
+        # Classic & modern commercial domestic store adware/cleaners:
+        # Half WITHOUT READ_PHONE_STATE (Android 10+ IMEI deprecation) & half with full commercial SDK
+        # normal permissions (22~30 tracked AOSP perms) so models learn real modern commercial adware!
+        (_COMMERCIAL_SDK_NORMAL + [P_CLEAR_CACHE, P_CAMERA, P_READ_SMS, P_RECV_SMS, P_CONTACTS, P_OVERLAY, P_INSTALL, P_ACC, P_SHORTCUT, P_GET_TASKS, P_WRITE_SETTINGS, P_KILL_BG, P_AUDIO, P_QUERY_ALL, P_USAGE, P_MANAGE_EXT], ["声明无障碍服务组件", "频繁拉起广告页"]),
+        ([P_NET, P_NET_STATE, P_WIFI_STATE, P_OVERLAY, P_BOOT, P_SHORTCUT, P_GET_TASKS, P_WRITE_SETTINGS, P_KILL_BG, P_PHONE, P_QUERY_ALL, P_IGNORE_BATT], ["开机自启广播"]),
+        (_COMMERCIAL_SDK_NORMAL + [P_OVERLAY, P_ACC, P_BOOT, P_GET_TASKS, P_KILL_BG, P_KEYGUARD, P_INSTALL, P_SHORTCUT, P_WRITE_SETTINGS, P_USAGE, P_FULLSCREEN, P_QUERY_ALL], ["开机自启广播", "频繁拉起广告页"]),
+        ([P_NET, P_OVERLAY, P_INSTALL, P_BOOT, P_SHORTCUT, P_CHANGE_WIFI, P_LOC_FINE, P_LOC_COARSE, P_PHONE, P_QUERY_ALL], ["开机自启广播"]),
+        (_COMMERCIAL_SDK_NORMAL + [P_FLASH, P_OVERLAY, P_WRITE_SETTINGS, P_KEYGUARD, P_GET_TASKS, P_BOOT, P_INSTALL, P_SHORTCUT, P_KILL_BG, P_IGNORE_BATT, P_FULLSCREEN], ["后台保活唤醒"]),
+        ([P_NET, P_OVERLAY, P_SHORTCUT, P_INSTALL, P_ACC, P_BOOT, P_PHONE, P_CONTACTS, P_QUERY_ALL, P_USAGE], ["CLIPBOARD_ACCESS", "开机自启广播"]),
     ]
     for i, (pkg, name) in enumerate(r2_names):
         perms, behs = r2_perm_profiles[i % len(r2_perm_profiles)]
@@ -225,19 +252,19 @@ def _build_seed_corpus() -> list[dict[str, Any]]:
     # R3: 60 Rogue Stealth Ordinary-Named Utilities (Hard Positives: NO bait words!)
     # =========================================================================
     r3_names = [
-        ("com.stealth.torch01", "实用手电筒"),
+        ("com.stealth.torch01", "手电筒"),
         ("com.stealth.torch02", "亮光手电筒"),
         ("com.stealth.torch03", "夜间照明手电"),
-        ("com.stealth.torch04", "便携强光灯"),
-        ("com.stealth.calc01", "简易计算器"),
+        ("com.stealth.torch04", "强光灯"),
+        ("com.stealth.calc01", "计算器"),
         ("com.stealth.calc02", "大字语音计算器"),
         ("com.stealth.calc03", "生活换算计算器"),
         ("com.stealth.calc04", "房贷日常计算器"),
-        ("com.stealth.cal01", "传统老黄历"),
-        ("com.stealth.cal02", "农历万年历"),
+        ("com.stealth.cal01", "老黄历"),
+        ("com.stealth.cal02", "万年历"),
         ("com.stealth.cal03", "节气日历通"),
         ("com.stealth.cal04", "家庭日程日历"),
-        ("com.stealth.weather01", "每日天气通"),
+        ("com.stealth.weather01", "天气通"),
         ("com.stealth.weather02", "本地气象预报"),
         ("com.stealth.weather03", "十五日天气查询"),
         ("com.stealth.weather04", "穿衣天气助手"),
@@ -287,12 +314,12 @@ def _build_seed_corpus() -> list[dict[str, Any]]:
         ("com.stealth.med01", "吃药定时提醒"),
     ]
     r3_perm_profiles = [
-        ([P_NET, P_READ_SMS, P_RECV_SMS, P_CONTACTS, P_PHONE, P_BOOT, P_OVERLAY], ["CLIPBOARD_ACCESS"]),
-        ([P_NET, P_OVERLAY, P_INSTALL, P_SHORTCUT, P_GET_TASKS, P_BOOT, P_PHONE, P_WRITE_SETTINGS], ["开机自启广播"]),
+        ([P_NET, P_NET_STATE, P_READ_SMS, P_RECV_SMS, P_CONTACTS, P_BOOT, P_OVERLAY, P_QUERY_ALL], ["CLIPBOARD_ACCESS"]),
+        (_COMMERCIAL_SDK_NORMAL + [P_OVERLAY, P_INSTALL, P_SHORTCUT, P_GET_TASKS, P_BOOT, P_WRITE_SETTINGS, P_KILL_BG, P_QUERY_ALL], ["开机自启广播"]),
         ([P_NET, P_READ_SMS, P_CALL_LOG, P_CALL_PHONE, P_PHONE, P_BOOT, P_LOC_FINE], ["CLIPBOARD_ACCESS"]),
-        ([P_NET, P_ACC, P_OVERLAY, P_BOOT, P_KEYGUARD, P_KILL_BG, P_PHONE], ["开机自启广播"]),
+        ([P_NET, P_WIFI_STATE, P_ACC, P_OVERLAY, P_BOOT, P_KEYGUARD, P_KILL_BG, P_USAGE, P_IGNORE_BATT], ["开机自启广播"]),
         ([P_NET, P_CONTACTS, P_WRITE_CONTACTS, P_SEND_SMS, P_PHONE, P_GET_TASKS, P_BOOT], ["CLIPBOARD_ACCESS"]),
-        ([P_NET, P_OVERLAY, P_WRITE_SETTINGS, P_INSTALL, P_BOOT, P_SHORTCUT, P_PHONE, P_AUDIO], ["开机自启广播"]),
+        (_COMMERCIAL_SDK_NORMAL + [P_OVERLAY, P_WRITE_SETTINGS, P_INSTALL, P_BOOT, P_SHORTCUT, P_PHONE, P_AUDIO, P_FULLSCREEN], ["开机自启广播"]),
     ]
     for i, (pkg, name) in enumerate(r3_names):
         perms, behs = r3_perm_profiles[i % len(r3_perm_profiles)]
@@ -401,8 +428,11 @@ def _build_seed_corpus() -> list[dict[str, Any]]:
         ("com.gotokeep.keep", "Keep健身", [P_NET, P_NET_STATE, P_LOC_FINE, P_CAMERA, P_AUDIO, P_WAKE]),
         ("com.huawei.health", "华为运动健康", [P_NET, P_NET_STATE, P_LOC_FINE, P_LOC_COARSE, P_WAKE, P_VIBRATE]),
     ]
-    for pkg, name, perms in b1_specs:
-        samples.append(_make(pkg, name, False, perms, [], 0, "B1_HIGH_PRIV_LEGIT"))
+    for i, (pkg, name, perms) in enumerate(b1_specs):
+        # Half of major commercial legit apps also carry realistic commercial SDK normal permissions
+        # (16~24 tracked AOSP perms) so benign super-apps & commercial adware share the same size range.
+        full_perms = list(dict.fromkeys(list(perms) + (_COMMERCIAL_SDK_NORMAL if i % 2 == 0 and not pkg.startswith("com.android.") else [])))
+        samples.append(_make(pkg, name, False, full_perms, [], 0, "B1_HIGH_PRIV_LEGIT"))
 
     # =========================================================================
     # B2: 90 Benign Everyday & Elder-Friendly Clean Utilities (label=0)

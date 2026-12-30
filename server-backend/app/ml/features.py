@@ -45,10 +45,10 @@ FEATURE_NAMES: tuple[str, ...] = (
     "perm_write_settings",
     "perm_kill_bg_or_restart",
     "perm_disable_keyguard",
-    # A5. Peripheral system control permissions (4)
+    # A5. Peripheral & modern Android 11+ system/adware permissions (4)
     "perm_call_phone",
-    "perm_read_ext_storage",
-    "perm_write_ext_storage",
+    "perm_query_all_packages",
+    "perm_modern_bg_abuse",
     "perm_change_wifi_state",
     # ==================== View B: Chinese Elder Semantic & Channel Mismatch (14) ====================
     # B1. Context & distribution channel (3)
@@ -97,8 +97,8 @@ FEATURE_LABELS_ZH: dict[str, str] = {
     "perm_kill_bg_or_restart": "强行结束后台进程权限",
     "perm_disable_keyguard": "绕过/劫持锁屏界面权限",
     "perm_call_phone": "直接发起拨号权限",
-    "perm_read_ext_storage": "读取外部存储文件权限",
-    "perm_write_ext_storage": "写入外部存储文件权限",
+    "perm_query_all_packages": "读取全机已装应用列表权限 (QUERY_ALL_PACKAGES)",
+    "perm_modern_bg_abuse": "现代后台驻留/全屏弹窗/使用统计权限 (Android 11+)",
     "perm_change_wifi_state": "切换 WiFi/网络状态权限",
     "has_semantic_context": "包含中文应用语义上下文",
     "is_sideloaded": "非官方应用商店侧载安装",
@@ -139,6 +139,11 @@ SENSITIVE_PERM_LABELS: dict[str, str] = {
     "android.permission.READ_PHONE_STATE": "读取设备识别码",
     "android.permission.ACCESS_FINE_LOCATION": "精确定位",
     "android.permission.RECORD_AUDIO": "后台录音",
+    "android.permission.QUERY_ALL_PACKAGES": "读取全机已装应用列表",
+    "android.permission.PACKAGE_USAGE_STATS": "监控其他应用使用情况",
+    "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS": "申请忽略电池优化驻留后台",
+    "android.permission.USE_FULL_SCREEN_INTENT": "全屏高优弹窗提醒权限",
+    "android.permission.MANAGE_EXTERNAL_STORAGE": "管理全部设备存储文件",
     "CLIPBOARD_ACCESS": "读取手机剪贴板",
 }
 
@@ -213,6 +218,80 @@ _HIGH_RISK_KEYS = (
     "perm_kill_bg_or_restart",
     "perm_disable_keyguard",
     "perm_call_phone",
+    "perm_query_all_packages",
+    "perm_modern_bg_abuse",
+)
+
+# Exact 64-permission universal AOSP ruler (55 cleaned NATICUSdroid AOSP columns + 9 modern/call-log
+# high-risk permissions tracked in View A). Measuring BOTH historical datasets and 2025 commercial APKs
+# on this identical ruler eliminates OEM custom-permission and Android 13-15 granular-permission drift.
+TRACKED_AOSP_UNIVERSE: frozenset[str] = frozenset(
+    {
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_LOCATION_EXTRA_COMMANDS",
+        "android.permission.ACCESS_MOCK_LOCATION",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.ACCESS_WIFI_STATE",
+        "android.permission.AUTHENTICATE_ACCOUNTS",
+        "android.permission.BIND_ACCESSIBILITY_SERVICE",
+        "android.permission.BLUETOOTH",
+        "android.permission.BLUETOOTH_ADMIN",
+        "android.permission.BROADCAST_STICKY",
+        "android.permission.CALL_PHONE",
+        "android.permission.CAMERA",
+        "android.permission.CHANGE_CONFIGURATION",
+        "android.permission.CHANGE_NETWORK_STATE",
+        "android.permission.CHANGE_WIFI_STATE",
+        "android.permission.CLEAR_APP_CACHE",
+        "android.permission.DISABLE_KEYGUARD",
+        "android.permission.DOWNLOAD_WITHOUT_NOTIFICATION",
+        "android.permission.FLASHLIGHT",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.GET_ACCOUNTS",
+        "android.permission.GET_TASKS",
+        "android.permission.INTERNET",
+        "android.permission.KILL_BACKGROUND_PROCESSES",
+        "android.permission.MANAGE_ACCOUNTS",
+        "android.permission.MANAGE_EXTERNAL_STORAGE",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.MOUNT_UNMOUNT_FILESYSTEMS",
+        "android.permission.NFC",
+        "android.permission.PACKAGE_USAGE_STATS",
+        "android.permission.PROCESS_INCOMING_CALLS",
+        "android.permission.PROCESS_OUTGOING_CALLS",
+        "android.permission.QUERY_ALL_PACKAGES",
+        "android.permission.READ_APP_BADGE",
+        "android.permission.READ_CALENDAR",
+        "android.permission.READ_CALL_LOG",
+        "android.permission.READ_CONTACTS",
+        "android.permission.READ_LOGS",
+        "android.permission.READ_PHONE_STATE",
+        "android.permission.READ_PROFILE",
+        "android.permission.READ_SMS",
+        "android.permission.READ_SYNC_SETTINGS",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.RECEIVE_SMS",
+        "android.permission.RECEIVE_USER_PRESENT",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.RESTART_PACKAGES",
+        "android.permission.SEND_SMS",
+        "android.permission.SET_WALLPAPER",
+        "android.permission.SET_WALLPAPER_HINTS",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.USE_CREDENTIALS",
+        "android.permission.USE_FINGERPRINT",
+        "android.permission.USE_FULL_SCREEN_INTENT",
+        "android.permission.VIBRATE",
+        "android.permission.WAKE_LOCK",
+        "android.permission.WRITE_CALENDAR",
+        "android.permission.WRITE_CONTACTS",
+        "android.permission.WRITE_SETTINGS",
+        "android.permission.WRITE_SYNC_SETTINGS",
+        "com.android.launcher.permission.INSTALL_SHORTCUT",
+    }
 )
 
 
@@ -310,8 +389,17 @@ def extract_feature_dict(
     )
     p_keyguard = 1.0 if "android.permission.DISABLE_KEYGUARD" in perms else 0.0
     p_call_phone = 1.0 if "android.permission.CALL_PHONE" in perms else 0.0
-    p_read_ext = 1.0 if "android.permission.READ_EXTERNAL_STORAGE" in perms else 0.0
-    p_write_ext = 1.0 if "android.permission.WRITE_EXTERNAL_STORAGE" in perms else 0.0
+    p_query_all = 1.0 if "android.permission.QUERY_ALL_PACKAGES" in perms else 0.0
+    p_modern_bg = (
+        1.0
+        if (
+            "android.permission.PACKAGE_USAGE_STATS" in perms
+            or "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" in perms
+            or "android.permission.USE_FULL_SCREEN_INTENT" in perms
+            or "android.permission.MANAGE_EXTERNAL_STORAGE" in perms
+        )
+        else 0.0
+    )
     p_change_wifi = 1.0 if "android.permission.CHANGE_WIFI_STATE" in perms else 0.0
 
     perm_map = {
@@ -335,14 +423,19 @@ def extract_feature_dict(
         "perm_kill_bg_or_restart": p_kill_bg,
         "perm_disable_keyguard": p_keyguard,
         "perm_call_phone": p_call_phone,
-        "perm_read_ext_storage": p_read_ext,
-        "perm_write_ext_storage": p_write_ext,
+        "perm_query_all_packages": p_query_all,
+        "perm_modern_bg_abuse": p_modern_bg,
         "perm_change_wifi_state": p_change_wifi,
     }
 
-    total_perms = float(len(perms))
+    # Measure BOTH historical NATICUSdroid rows and 2025 commercial APKs on the exact same 64-perm
+    # universal AOSP ruler (`TRACKED_AOSP_UNIVERSE`), eliminating OEM/SDK custom-permission and
+    # Android 13-15 granular-permission denominator dilution. Laplace smoothing (+3.0) prevents
+    # tiny 2-4 permission open-source apps from spiking high_risk_perm_ratio on a single permission.
+    tracked_aosp_cnt = float(len(perms & TRACKED_AOSP_UNIVERSE))
+    total_perms = min(tracked_aosp_cnt, 30.0)
     high_risk_cnt = float(sum(perm_map[k] for k in _HIGH_RISK_KEYS))
-    high_risk_ratio = round(high_risk_cnt / max(1.0, total_perms), 4)
+    high_risk_ratio = round(min(1.0, high_risk_cnt / (tracked_aosp_cnt + 3.0)), 4)
 
     # View B: Chinese Elder Semantic & Channel Mismatch (14 dims)
     sem_flag = 1.0 if has_semantic_context else 0.0
@@ -352,7 +445,7 @@ def extract_feature_dict(
         bait_hits = float(sum(1 for k in BAIT_KEYWORDS if k in name_l))
         utility_hits = float(sum(1 for k in UTILITY_KEYWORDS if k in name_l))
         comm_fin_hits = float(sum(1 for k in COMM_FINANCE_KEYWORDS if k in name_l))
-        name_len = float(len(app_name or ""))
+        name_len = min(float(len(app_name or "")), 20.0)
         has_promo_num = 1.0 if re.search(r"(9\.9|0元|免费|100|50|888|领\d+|\d+元)", app_name or "") else 0.0
         beh_clip = 1.0 if any("clipboard" in b.lower() or "剪贴板" in b for b in behs) else 0.0
         beh_boot = 1.0 if (p_boot > 0.0 or any("boot" in b.lower() or "自启" in b for b in behs)) else 0.0

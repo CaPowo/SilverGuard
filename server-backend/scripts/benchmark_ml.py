@@ -193,10 +193,10 @@ def main() -> None:
     X_zh_tr, y_zh_tr = _featurize_items(SEED_APP_SAMPLES, has_semantic_context=True)
     X_zh_eval, y_zh_eval = _featurize_items(CHINESE_HARD_EVAL_SAMPLES, has_semantic_context=True)
 
-    # Dual-source weighted training matrix (PUBLIC_DATASET w=0.50 + Chinese SEED_CORPUS w=2.50)
+    # Dual-source weighted training matrix (PUBLIC_DATASET w=0.40 + Chinese SEED_CORPUS w=4.50)
     X_dual = np.vstack([X_pub_tr, X_zh_tr])
     y_dual = np.concatenate([y_pub_tr, y_zh_tr])
-    w_dual = np.concatenate([np.full(len(y_pub_tr), 0.50), np.full(len(y_zh_tr), 2.50)])
+    w_dual = np.concatenate([np.full(len(y_pub_tr), 0.40), np.full(len(y_zh_tr), 4.50)])
 
     report: dict[str, Any] = {
         "etl_summary": etl_summary,
