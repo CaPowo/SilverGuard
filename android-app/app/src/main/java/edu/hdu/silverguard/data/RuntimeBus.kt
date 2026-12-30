@@ -76,13 +76,39 @@ object RuntimeBus {
         _accessibilityActive.value = active
     }
 
+    // Track recently scanned packages (dedupes ForegroundService + AccessibilityService install scans & first-open audit)
+    private val recentSingleScanAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val sessionAuditedPackages = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    fun tryAcquireSingleScanSlot(pkg: String, cooldownMs: Long = 10_000L): Boolean {
+        val clean = pkg.trim()
+        if (clean.isBlank()) return false
+        val now = System.currentTimeMillis()
+        val prev = recentSingleScanAt[clean] ?: 0L
+        if (now - prev < cooldownMs) return false
+        recentSingleScanAt[clean] = now
+        return true
+    }
+
+    fun isPackageAuditedInSession(pkg: String): Boolean {
+        val clean = pkg.trim()
+        return clean in sessionAuditedPackages || _elderApps.value.any { it.packageName == clean }
+    }
+
+    fun markPackageAuditedInSession(pkg: String) {
+        val clean = pkg.trim()
+        if (clean.isNotBlank()) sessionAuditedPackages.add(clean)
+    }
+
     fun updateElderScan(score: Int, apps: List<AppAuditDto>) {
         _elderHealthScore.value = score
         _elderApps.value = apps
+        apps.forEach { if (it.packageName.isNotBlank()) sessionAuditedPackages.add(it.packageName) }
     }
 
     fun mergeSingleElderAudit(score: Int, audit: AppAuditDto) {
         _elderHealthScore.value = score
+        if (audit.packageName.isNotBlank()) sessionAuditedPackages.add(audit.packageName)
         val merged = _elderApps.value.filterNot { it.packageName == audit.packageName } + audit
         _elderApps.value = merged.sortedByDescending { it.riskScore }
     }
@@ -90,6 +116,8 @@ object RuntimeBus {
     fun removeElderApp(packageName: String) {
         val clean = packageName.trim()
         if (clean.isBlank()) return
+        sessionAuditedPackages.remove(clean)
+        recentSingleScanAt.remove(clean)
         _elderApps.value = _elderApps.value.filterNot { it.packageName == clean }
         _blockedPackages.value = _blockedPackages.value - clean
     }

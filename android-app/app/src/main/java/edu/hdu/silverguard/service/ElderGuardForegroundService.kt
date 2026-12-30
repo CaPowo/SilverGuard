@@ -138,6 +138,7 @@ class ElderGuardForegroundService : Service() {
     private suspend fun inspectNewlyInstalledPackage(pkg: String) {
         val prefs = SilverGuardApp.instance.prefs
         if (prefs.role != AppRole.ELDER || !prefs.hasElderCredentials()) return
+        if (!RuntimeBus.tryAcquireSingleScanSlot(pkg)) return
         delay(600L) // Give PackageManager a brief moment to commit metadata
         val scanned = AppScanner.scanSinglePackage(applicationContext, pkg) ?: return
         try {

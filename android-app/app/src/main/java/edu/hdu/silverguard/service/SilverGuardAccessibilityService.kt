@@ -1,7 +1,11 @@
 package edu.hdu.silverguard.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -54,14 +58,57 @@ class SilverGuardAccessibilityService : AccessibilityService() {
 
     private var overlayView: View? = null
     private var activeCountdown: CountDownTimer? = null
+    private var pkgReceiverRegistered: Boolean = false
 
-    private val ignoredPackages = setOf(
+    // Redundant package install/uninstall receiver inside AccessibilityService so OEM ROMs (MIUI/HyperOS)
+    // that pause background services STILL trigger instant post-install scanning on silent store installs!
+    private val accessibilityPackageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val pkg = intent.data?.schemeSpecificPart?.trim().orEmpty()
+            if (pkg.isBlank() || pkg == packageName) return
+            val replacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+            when (action) {
+                Intent.ACTION_PACKAGE_ADDED -> if (!replacing) scope.launch { auditPackageOnInstallOrFirstOpen(pkg, fromInstall = true) }
+                Intent.ACTION_PACKAGE_REPLACED -> scope.launch { auditPackageOnInstallOrFirstOpen(pkg, fromInstall = true) }
+                Intent.ACTION_PACKAGE_REMOVED -> if (!replacing) {
+                    SilverGuardApp.instance.prefs.blockedPackages = SilverGuardApp.instance.prefs.blockedPackages - pkg
+                    RuntimeBus.removeElderApp(pkg)
+                }
+            }
+        }
+    }
+
+    private val ignoredPrefixes = listOf(
         "edu.hdu.silverguard",
         "com.android.systemui",
-        "com.google.android.inputmethod.latin",
-        "com.sohu.inputmethod.sogou",
+        "com.google.android.inputmethod",
+        "com.sohu.inputmethod",
         "com.baidu.input",
-        "com.iflytek.inputmethod"
+        "com.iflytek.inputmethod",
+        "com.miui.home",
+        "com.miui.personalassistant",
+        "com.miui.screenshot",
+        "com.miui.securitycenter",
+        "com.miui.systemadsolution",
+        "com.google.android.apps.nexuslauncher",
+        "com.android.launcher",
+        "com.huawei.android.launcher",
+        "com.oppo.launcher",
+        "com.bbk.launcher2"
+    )
+
+    private val storeOrSystemScanSkipPrefixes = listOf(
+        "com.android.settings",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.miui.packageinstaller",
+        "com.xiaomi.market",
+        "com.huawei.appmarket",
+        "com.heytap.market",
+        "com.oppo.market",
+        "com.bbk.appstore",
+        "com.android.vending"
     )
 
     override fun onServiceConnected() {
@@ -73,6 +120,7 @@ class SilverGuardAccessibilityService : AccessibilityService() {
         RuntimeBus.updatePrimaryGuardian(prefs.primaryGuardianName, prefs.primaryGuardianAvatar)
         RuntimeBus.updateOverlayAutoActionSeconds(prefs.overlayAutoActionSeconds)
         SpeechHelper.init(this)
+        registerAccessibilityPackageReceiver()
 
         if (prefs.role == AppRole.ELDER && prefs.hasElderCredentials() && ElderGuardForegroundService.activeInstance == null) {
             try {
@@ -89,13 +137,94 @@ class SilverGuardAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun registerAccessibilityPackageReceiver() {
+        if (pkgReceiverRegistered) return
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addDataScheme("package")
+            }
+            ContextCompat.registerReceiver(this, accessibilityPackageReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            pkgReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterAccessibilityPackageReceiver() {
+        if (!pkgReceiverRegistered) return
+        try {
+            unregisterReceiver(accessibilityPackageReceiver)
+        } catch (_: Exception) {
+        }
+        pkgReceiverRegistered = false
+    }
+
+    /**
+     * Defense Line 2 & 2.5:
+     * Runs either right after silent OEM App Store install (ACTION_PACKAGE_ADDED) OR the very first time
+     * any unscanned 3rd-party app opens in the foreground (survives aggressive HyperOS/MIUI service freezing!).
+     */
+    private suspend fun auditPackageOnInstallOrFirstOpen(pkg: String, fromInstall: Boolean) {
+        val prefs = SilverGuardApp.instance.prefs
+        if (prefs.role != AppRole.ELDER || !prefs.hasElderCredentials()) return
+        if (storeOrSystemScanSkipPrefixes.any { pkg.startsWith(it, ignoreCase = true) }) return
+        if (!RuntimeBus.tryAcquireSingleScanSlot(pkg, cooldownMs = if (fromInstall) 8_000L else 60_000L)) return
+
+        if (fromInstall) delay(700L)
+        val scanned = AppScanner.scanSinglePackage(applicationContext, pkg) ?: return
+        try {
+            val res = SilverGuardApp.instance.api.uploadAppScan(listOf(scanned))
+            val audit = res.apps.firstOrNull() ?: return
+            RuntimeBus.mergeSingleElderAudit(res.healthScore, audit)
+
+            if (res.blockedPackages.isNotEmpty() || res.autoBlockedPackages.isNotEmpty()) {
+                val mergedBlocked = (prefs.blockedPackages + res.blockedPackages + res.autoBlockedPackages)
+                    .map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                prefs.blockedPackages = mergedBlocked
+                RuntimeBus.updateBlockedPackages(mergedBlocked)
+            }
+
+            val isCriticalAutoBlocked =
+                audit.riskLevel == "CRITICAL" || audit.controlStatus == "BLOCKED" || pkg in res.autoBlockedPackages
+            val isHighRisk = audit.riskLevel in setOf("CRITICAL", "HIGH") && audit.controlStatus != "TRUSTED"
+
+            if (isCriticalAutoBlocked || isHighRisk) {
+                val appLabel = audit.appName.ifBlank { scanned.appName }
+                val guardian = prefs.primaryGuardianName.ifBlank { "家人" }
+                val autoSec = prefs.overlayAutoActionSeconds
+                val prefixText = if (fromInstall) "刚刚安装的软件" else "正在打开的软件"
+                val speech = if (isCriticalAutoBlocked) {
+                    "${guardian}提醒您：${prefixText}《$appLabel》非常危险，守护盾已经帮您自动锁死打不开，点红色大按钮可以立即卸载，${autoSec}秒后自动收起。"
+                } else {
+                    audit.elderSpeech.ifBlank {
+                        "${guardian}提醒您：${prefixText}《$appLabel》风险较高，容易乱弹广告或诱导扣费，建议点下方按钮卸载，已同步通知家人。"
+                    }
+                }
+                val directive = DirectiveDto(
+                    action = if (isCriticalAutoBlocked && !fromInstall) "FORCE_HOME_AND_WARN" else "SHOW_WARNING_OVERLAY",
+                    riskLevel = audit.riskLevel,
+                    title = if (isCriticalAutoBlocked) "危险软件《$appLabel》已自动锁死" else "风险预警：《$appLabel》不安全",
+                    message = speech,
+                    elderSpeech = speech,
+                    autoActionSeconds = autoSec,
+                    targetPackage = pkg
+                )
+                RuntimeBus.addElderRecord(directive.title, speech, audit.riskLevel)
+                mainHandler.post { executeCloudDirective(directive) }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val prefs = SilverGuardApp.instance.prefs
         if (prefs.role != AppRole.ELDER || !prefs.hasElderCredentials()) return
 
         val pkg = event.packageName?.toString()?.trim().orEmpty()
-        if (pkg.isBlank() || pkg in ignoredPackages) return
+        if (pkg.isBlank() || ignoredPrefixes.any { pkg.startsWith(it, ignoreCase = true) }) return
 
         currentForegroundPackage = pkg
         val className = event.className?.toString()?.trim().orEmpty()
@@ -107,6 +236,25 @@ class SilverGuardAccessibilityService : AccessibilityService() {
             recentPackages.addLast(pkg)
         }
         val jumpChain = recentPackages.joinToString(" -> ")
+
+        // Defense Line 2.5: If an unscanned 3rd-party app opens for the first time (e.g. silent OEM store install
+        // while foreground service was frozen by HyperOS/MIUI), immediately trigger single-package cloud audit!
+        if (
+            !RuntimeBus.isPackageAuditedInSession(pkg) &&
+            storeOrSystemScanSkipPrefixes.none { pkg.startsWith(it, ignoreCase = true) }
+        ) {
+            val isThirdParty = try {
+                val ai = packageManager.getApplicationInfo(pkg, 0)
+                (ai.flags and ApplicationInfo.FLAG_SYSTEM) == 0
+            } catch (_: Exception) {
+                false
+            }
+            if (isThirdParty) {
+                scope.launch { auditPackageOnInstallOrFirstOpen(pkg, fromInstall = false) }
+            } else {
+                RuntimeBus.markPackageAuditedInSession(pkg)
+            }
+        }
 
         // Instant server-authorized blocklist actuation (<10ms FORCE_HOME, immune to network lag or 6s throttle).
         // Still reports TELEMETRY_WINDOW to backend so DB logs BLOCKED_LAUNCH & alerts bound guardians live.
@@ -186,9 +334,11 @@ class SilverGuardAccessibilityService : AccessibilityService() {
 
         val visibleText = textBuilder.toString().trim().take(1500)
         val signature = "$pkg|$className|${visibleText.take(180).hashCode()}"
-        val minInterval = if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) 450L else 950L
-        if (signature == lastSignature && (now - lastSentAtMs) < minInterval) return
-        if (visibleText.isBlank() && event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val isWindowSwitch = event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        // Prevent content-change scrolling bursts (e.g. 30+ req/sec) while keeping window switches instant
+        if (!isWindowSwitch && (now - lastSentAtMs) < 700L) return
+        if (signature == lastSignature && (now - lastSentAtMs) < if (isWindowSwitch) 450L else 1_200L) return
+        if (visibleText.isBlank() && !isWindowSwitch) return
 
         lastSignature = signature
         lastSentAtMs = now
@@ -236,6 +386,7 @@ class SilverGuardAccessibilityService : AccessibilityService() {
         isServiceRunning = false
         currentForegroundPackage = ""
         RuntimeBus.setAccessibilityActive(false)
+        unregisterAccessibilityPackageReceiver()
         removeOverlay()
         directiveCollectorJob?.cancel()
         scope.cancel()
