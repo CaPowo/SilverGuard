@@ -34,7 +34,27 @@ LAUNCHER_OR_SYSTEM_IGNORE = (
     "com.google.android.apps.nexuslauncher",
     "com.android.launcher",
     "com.miui.home",
+    "com.miui.personalassistant",
+    "com.miui.screenshot",
+    "com.miui.securitycenter",
+    "com.miui.systemadsolution",
     "com.huawei.android.launcher",
+    "com.oppo.launcher",
+    "com.bbk.launcher2",
+    "com.sohu.inputmethod",
+    "com.baidu.input",
+    "com.iflytek.inputmethod",
+    "com.google.android.inputmethod",
+)
+
+OFFICIAL_APP_STORE_PREFIXES = (
+    "com.xiaomi.market",
+    "com.huawei.appmarket",
+    "com.heytap.market",
+    "com.oppo.market",
+    "com.bbk.appstore",
+    "com.android.vending",
+    "com.sec.android.app.samsungapps",
 )
 
 SETTINGS_OR_INSTALLER_PACKAGES = (
@@ -97,6 +117,8 @@ BROWSER_OR_INSTALLER_HINTS = (
 def _is_trusted_or_system(pkg: str) -> bool:
     p = (pkg or "").lower()
     if any(p.startswith(x) for x in LAUNCHER_OR_SYSTEM_IGNORE):
+        return True
+    if any(p.startswith(x) for x in OFFICIAL_APP_STORE_PREFIXES):
         return True
     if any(p.startswith(x) for x in TRUSTED_PACKAGE_PREFIXES):
         return True
@@ -397,7 +419,9 @@ async def evaluate_window_telemetry(
             now = time.time()
             recent_4s = [
                 h for h in history
-                if now - float(h.get("ts", 0)) <= 4.0 and not any(h["package_name"].lower().startswith(x) for x in LAUNCHER_OR_SYSTEM_IGNORE)
+                if now - float(h.get("ts", 0)) <= 4.0
+                and not any(h["package_name"].lower().startswith(x) for x in LAUNCHER_OR_SYSTEM_IGNORE)
+                and not any(h["package_name"].lower().startswith(x) for x in OFFICIAL_APP_STORE_PREFIXES)
             ]
             distinct_pkgs = list(dict.fromkeys(h["package_name"] for h in recent_4s))
             if len(distinct_pkgs) >= 3 and any(not _is_trusted_or_system(p) for p in distinct_pkgs):
