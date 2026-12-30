@@ -16,9 +16,11 @@ from app.core.ttl_store import get_ttl_store
 from app.models.entities import (
     AppAudit,
     Community,
+    DeviceBinding,
     DeviceBindingLog,
     ElderDevice,
     RemoteCommand,
+    User,
 )
 from app.schemas.device import (
     AppScanReq,
@@ -41,6 +43,18 @@ from app.services.policy_store import get_policy
 from app.services.ws_manager import ws_manager
 
 router = APIRouter(prefix="/api/v1/elder", tags=["Elder Device API (Thin Client)"])
+
+
+async def _get_bound_guardian_names(db: AsyncSession, device_id: Any) -> list[str]:
+    rows = (
+        await db.execute(
+            select(User.display_name, User.username)
+            .join(DeviceBinding, DeviceBinding.user_id == User.id)
+            .where(DeviceBinding.device_id == device_id, DeviceBinding.status == "ACTIVE")
+            .order_by(DeviceBinding.bound_at.asc())
+        )
+    ).all()
+    return [((dn or un or "家人").strip()) for dn, un in rows]
 
 
 @router.post("/register")
@@ -81,7 +95,15 @@ async def register_elder_device(req: DeviceRegisterReq, db: AsyncSession = Depen
     await get_ttl_store().set_device_online(
         str(device.id), device.guard_enabled, int(policy["device_heartbeat_ttl_seconds"])
     )
-    return ok_response({"device": serialize_device(device, online=True), "device_token": raw_token})
+    bound_names = await _get_bound_guardian_names(db, device.id)
+    return ok_response(
+        {
+            "device": serialize_device(device, online=True),
+            "device_token": raw_token,
+            "bound_guardian_count": len(bound_names),
+            "bound_guardians": bound_names,
+        }
+    )
 
 
 @router.post("/bind-code")
@@ -146,12 +168,15 @@ async def device_heartbeat(
             db, device.id, {"type": "STATUS_UPDATE", "device": serialize_device(device, online=True)}
         )
 
+    bound_names = await _get_bound_guardian_names(db, device.id)
     return ok_response(
         {
             "online": True,
             "guard_enabled": bool(device.guard_enabled),
             "health_score": int(device.health_score),
             "blocked_packages": blocked_packages,
+            "bound_guardian_count": len(bound_names),
+            "bound_guardians": bound_names,
         }
     )
 

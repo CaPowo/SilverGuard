@@ -113,6 +113,24 @@ async def bind_elder_device(
     )
     await db.flush()
 
+    bound_rows = (
+        await db.execute(
+            select(User.display_name, User.username)
+            .join(DeviceBinding, DeviceBinding.user_id == User.id)
+            .where(DeviceBinding.device_id == device.id, DeviceBinding.status == "ACTIVE")
+            .order_by(DeviceBinding.bound_at.asc())
+        )
+    ).all()
+    bound_names = [((dn or un or "家人").strip()) for dn, un in bound_rows]
+    await ws_manager.send_to_device(
+        str(device.id),
+        {
+            "type": "BINDING_UPDATED",
+            "bound_guardian_count": len(bound_names),
+            "bound_guardians": bound_names,
+        },
+    )
+
     return ok_response(
         {
             "binding": {
@@ -232,6 +250,24 @@ async def unbind_elder_device(
         )
     )
     await db.flush()
+
+    bound_rows = (
+        await db.execute(
+            select(User.display_name, User.username)
+            .join(DeviceBinding, DeviceBinding.user_id == User.id)
+            .where(DeviceBinding.device_id == device_id, DeviceBinding.status == "ACTIVE")
+            .order_by(DeviceBinding.bound_at.asc())
+        )
+    ).all()
+    bound_names = [((dn or un or "家人").strip()) for dn, un in bound_rows]
+    await ws_manager.send_to_device(
+        str(device_id),
+        {
+            "type": "BINDING_UPDATED",
+            "bound_guardian_count": len(bound_names),
+            "bound_guardians": bound_names,
+        },
+    )
     return ok_response({"unbound": True}, message="已解除绑定")
 
 
