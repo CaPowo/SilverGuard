@@ -688,8 +688,21 @@ fun ChildHomeScreen(
                         )
                     }
                     if (appDetail.summary.isNotBlank()) {
+                        val cleanSummary = if (
+                            appDetail.summary.contains("阶段一") ||
+                            appDetail.summary.contains("Token", ignoreCase = true) ||
+                            appDetail.summary.contains("LLM", ignoreCase = true)
+                        ) {
+                            when (appDetail.riskLevel.uppercase()) {
+                                "CRITICAL", "HIGH" -> "检测到明显高风险越权或诱导行为，建议尽快协助长辈清理。"
+                                "MEDIUM" -> "申请了部分敏感权限，建议留意使用情况。"
+                                else -> "检测正常，未发现明显风险。"
+                            }
+                        } else {
+                            appDetail.summary
+                        }
                         Text(
-                            text = appDetail.summary,
+                            text = cleanSummary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = SgColors.InkPrimary

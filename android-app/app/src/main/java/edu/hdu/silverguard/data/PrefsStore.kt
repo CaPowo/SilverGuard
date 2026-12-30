@@ -61,12 +61,21 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean(KEY_TTS_ENABLED, true)
         set(value) = prefs.edit().putBoolean(KEY_TTS_ENABLED, value).apply()
 
+    var boundGuardians: List<String>
+        get() = prefs.getString(KEY_BOUND_GUARDIANS, "")
+            ?.split("|")
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            ?: emptyList()
+        set(value) = prefs.edit().putString(KEY_BOUND_GUARDIANS, value.joinToString("|")).apply()
+
     fun hasElderCredentials(): Boolean = !deviceId.isNullOrBlank() && !deviceToken.isNullOrBlank()
 
     fun clearElderCredentials() {
         prefs.edit()
             .remove(KEY_DEVICE_ID)
             .remove(KEY_DEVICE_TOKEN)
+            .remove(KEY_BOUND_GUARDIANS)
             .apply()
     }
 
@@ -141,6 +150,7 @@ class PrefsStore(context: Context) {
         private const val KEY_DEVICE_TOKEN = "elder_device_token"
         private const val KEY_ELDER_NAME = "elder_name"
         private const val KEY_TTS_ENABLED = "elder_tts_enabled"
+        private const val KEY_BOUND_GUARDIANS = "elder_bound_guardians"
         private const val KEY_ACCESS_TOKEN = "child_access_token"
         private const val KEY_REFRESH_TOKEN = "child_refresh_token"
         private const val KEY_USER_ID = "child_user_id"

@@ -52,7 +52,9 @@ data class ElderDeviceDto(
 
 data class RegisterDeviceData(
     val device: ElderDeviceDto = ElderDeviceDto(),
-    @SerializedName("device_token") val deviceToken: String = ""
+    @SerializedName("device_token") val deviceToken: String = "",
+    @SerializedName("bound_guardian_count") val boundGuardianCount: Int = 0,
+    @SerializedName("bound_guardians") val boundGuardians: List<String> = emptyList()
 )
 
 data class BindCodeData(
@@ -65,7 +67,9 @@ data class HeartbeatData(
     val online: Boolean = true,
     @SerializedName("guard_enabled") val guardEnabled: Boolean = false,
     @SerializedName("health_score") val healthScore: Int = 100,
-    @SerializedName("blocked_packages") val blockedPackages: List<String> = emptyList()
+    @SerializedName("blocked_packages") val blockedPackages: List<String> = emptyList(),
+    @SerializedName("bound_guardian_count") val boundGuardianCount: Int = 0,
+    @SerializedName("bound_guardians") val boundGuardians: List<String> = emptyList()
 )
 
 data class AppScanItemReq(

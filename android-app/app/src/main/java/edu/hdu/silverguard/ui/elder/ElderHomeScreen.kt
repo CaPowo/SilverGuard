@@ -28,7 +28,6 @@ import edu.hdu.silverguard.data.model.AppAuditDto
 import edu.hdu.silverguard.service.AppScanner
 import edu.hdu.silverguard.service.ElderGuardForegroundService
 import edu.hdu.silverguard.service.SpeechHelper
-import edu.hdu.silverguard.ui.components.RiskBadge
 import edu.hdu.silverguard.ui.components.ServerConfigDialog
 import edu.hdu.silverguard.ui.components.StatusPill
 import edu.hdu.silverguard.ui.components.WarmCard
@@ -50,9 +49,11 @@ fun ElderHomeScreen(
     val wsConnected by RuntimeBus.elderWsConnected.collectAsState()
     val accActive by RuntimeBus.accessibilityActive.collectAsState()
     val healthScore by RuntimeBus.elderHealthScore.collectAsState()
+    val boundGuardians by RuntimeBus.boundGuardians.collectAsState()
     val scannedApps by RuntimeBus.elderApps.collectAsState()
     val guardRecords by RuntimeBus.elderRecords.collectAsState()
     val familyNotice by RuntimeBus.activeFamilyNotice.collectAsState()
+    val isBound = boundGuardians.isNotEmpty()
 
     var registering by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
@@ -84,6 +85,11 @@ fun ElderHomeScreen(
             prefs.deviceId = res.device.id
             prefs.deviceToken = res.deviceToken
             RuntimeBus.updateElderHealthScore(res.device.healthScore)
+            val names = res.boundGuardians.ifEmpty {
+                if (res.boundGuardianCount > 0) listOf("家人") else emptyList()
+            }
+            prefs.boundGuardians = names
+            RuntimeBus.updateBoundGuardians(names)
             ElderGuardForegroundService.start(context)
             true
         } catch (e: Exception) {
@@ -150,12 +156,34 @@ fun ElderHomeScreen(
         }
     }
 
-    // Initial auto-registration & periodic Accessibility status sync
+    // Initial auto-registration, immediate heartbeat sync for binding status, & Accessibility status sync
     LaunchedEffect(Unit) {
         SpeechHelper.init(context)
+        RuntimeBus.updateBoundGuardians(prefs.boundGuardians)
         RuntimeBus.setAccessibilityActive(ElderGuardForegroundService.isAccessibilityEnabled(context))
         if (ensureRegistered()) {
             ElderGuardForegroundService.start(context)
+            try {
+                val hb = api.sendHeartbeat(
+                    guardEnabled = ElderGuardForegroundService.isAccessibilityEnabled(context),
+                    deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
+                    elderName = prefs.elderName
+                )
+                RuntimeBus.updateElderHealthScore(hb.healthScore)
+                val names = hb.boundGuardians.ifEmpty {
+                    if (hb.boundGuardianCount > 0) listOf("家人") else emptyList()
+                }
+                prefs.boundGuardians = names
+                RuntimeBus.updateBoundGuardians(names)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // Automatically close bind-code modal the moment a guardian binds this device
+    LaunchedEffect(isBound) {
+        if (isBound && showBindCodeDialog) {
+            showBindCodeDialog = false
         }
     }
 
@@ -174,7 +202,11 @@ fun ElderHomeScreen(
         }
     }
 
+    val riskyApps = scannedApps.filter {
+        it.controlStatus == "BLOCKED" || (it.riskLevel in setOf("CRITICAL", "HIGH", "MEDIUM") && it.controlStatus != "TRUSTED")
+    }
     val highRiskCount = scannedApps.count { it.riskLevel in setOf("CRITICAL", "HIGH") && it.controlStatus != "TRUSTED" }
+    val safeAppCount = (scannedApps.size - riskyApps.size).coerceAtLeast(0)
 
     Column(
         modifier = Modifier
@@ -203,18 +235,30 @@ fun ElderHomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = elderNameState,
-                        fontSize = 15.sp,
-                        color = SgColors.InkSecondary
-                    )
-                    StatusPill(
-                        text = if (wsConnected) "守护已连接" else if (registering) "连接中…" else "待连接",
-                        textColor = if (wsConnected) SgColors.Pine else SgColors.Amber,
-                        bgColor = if (wsConnected) SgColors.PineSoft else SgColors.AmberSoft,
-                        dotColor = if (wsConnected) SgColors.Pine else SgColors.Amber,
-                        fontSize = 12.sp
-                    )
+                    if (isBound) {
+                        StatusPill(
+                            text = "已由 ${boundGuardians.first()} 等家人守护".let {
+                                if (boundGuardians.size == 1) "已由 ${boundGuardians.first()} 守护" else it
+                            },
+                            textColor = SgColors.PineDark,
+                            bgColor = SgColors.PineSoft,
+                            dotColor = SgColors.Pine,
+                            fontSize = 13.sp
+                        )
+                    } else {
+                        Text(
+                            text = elderNameState,
+                            fontSize = 15.sp,
+                            color = SgColors.InkSecondary
+                        )
+                        StatusPill(
+                            text = if (wsConnected) "守护已连接" else if (registering) "连接中…" else "待连接",
+                            textColor = if (wsConnected) SgColors.Pine else SgColors.Amber,
+                            bgColor = if (wsConnected) SgColors.PineSoft else SgColors.AmberSoft,
+                            dotColor = if (wsConnected) SgColors.Pine else SgColors.Amber,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
             }
             OutlinedButton(
@@ -296,11 +340,16 @@ fun ElderHomeScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    val hasRiskState = highRiskCount > 0 || healthScore < 80
                     Text(
-                        text = if (highRiskCount > 0) "发现 $highRiskCount 个风险软件" else "手机目前状态安全",
+                        text = when {
+                            highRiskCount > 0 -> "发现 $highRiskCount 个风险软件"
+                            healthScore < 80 -> "手机存在风险，请点下方体检"
+                            else -> "手机目前状态安全"
+                        },
                         fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (highRiskCount > 0) SgColors.Danger else SgColors.InkPrimary
+                        color = if (hasRiskState) SgColors.Danger else SgColors.InkPrimary
                     )
                     Text(
                         text = statusBanner ?: if (accActive) {
@@ -424,27 +473,29 @@ fun ElderHomeScreen(
             }
         }
 
-        OutlinedButton(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(64.dp),
-            shape = RoundedCornerShape(18.dp),
-            enabled = !bindLoading && !registering,
-            border = BorderStroke(1.5.dp, SgColors.Pine),
-            colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = SgColors.Card,
-                contentColor = SgColors.PineDark
-            ),
-            onClick = { requestBindCode(forceRefresh = false) }
-        ) {
-            Text(
-                text = if (bindLoading) "正在获取亲情绑定码…" else "生成 6 位亲情绑定码（给子女绑定）",
-                fontSize = 19.sp,
-                fontWeight = FontWeight.Bold
-            )
+        if (!isBound) {
+            OutlinedButton(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp),
+                shape = RoundedCornerShape(18.dp),
+                enabled = !bindLoading && !registering,
+                border = BorderStroke(1.5.dp, SgColors.Pine),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = SgColors.Card,
+                    contentColor = SgColors.PineDark
+                ),
+                onClick = { requestBindCode(forceRefresh = false) }
+            ) {
+                Text(
+                    text = if (bindLoading) "正在获取亲情绑定码…" else "生成 6 位亲情绑定码（给子女绑定）",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
 
-        // Clean 2-Tab Selector: 体检结果 / 守护记录
+        // Clean 2-Tab Selector: 风险提醒 / 守护记录 (zero technical clutter for elders)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -453,7 +504,7 @@ fun ElderHomeScreen(
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            listOf("应用体检结果 (${scannedApps.size})", "实时守护记录 (${guardRecords.size})").forEachIndexed { idx, label ->
+            listOf("风险软件提醒 (${riskyApps.size})", "守护记录 (${guardRecords.size})").forEachIndexed { idx, label ->
                 val selected = activeTab == idx
                 Box(
                     modifier = Modifier
@@ -478,27 +529,51 @@ fun ElderHomeScreen(
             if (scannedApps.isEmpty()) {
                 WarmCard {
                     Text(
-                        text = "还没有体检记录",
+                        text = "点一下「一键全盘体检」",
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
                         color = SgColors.InkPrimary
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "点上面的绿色「一键全盘体检」按钮，就能检查手机里的软件有没有乱要权限或乱弹广告。",
+                        text = "帮您看看手机里有没有乱弹广告或骗人的软件，有危险会自动提醒您和家人。",
                         fontSize = 16.sp,
                         color = SgColors.InkSecondary,
                         lineHeight = 24.sp
                     )
                 }
+            } else if (riskyApps.isEmpty()) {
+                WarmCard(containerColor = SgColors.PineSoft, borderColor = SgColors.Pine.copy(alpha = 0.35f)) {
+                    Text(
+                        text = "手机里的软件都很安全",
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SgColors.PineDark
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "已帮您检查了全部 ${scannedApps.size} 个软件，没有发现风险，请放心使用。",
+                        fontSize = 16.sp,
+                        color = SgColors.InkPrimary,
+                        lineHeight = 24.sp
+                    )
+                }
             } else {
-                scannedApps.forEach { app ->
+                riskyApps.forEach { app ->
                     ElderAppAuditCard(
                         app = app,
                         onSpeak = {
-                            val text = app.elderSpeech.ifBlank { app.summary }
-                            SpeechHelper.speak(context, text, force = true)
+                            SpeechHelper.speak(context, buildElderFriendlyAdvice(app), force = true)
                         }
+                    )
+                }
+                if (safeAppCount > 0) {
+                    Text(
+                        text = "其余 $safeAppCount 个常用软件已检查，全部正常",
+                        fontSize = 14.sp,
+                        color = SgColors.InkSecondary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                     )
                 }
             }
@@ -668,6 +743,19 @@ fun ElderHomeScreen(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             showSettingsDialog = false
+                            requestBindCode(forceRefresh = false)
+                        }
+                    ) {
+                        Text(
+                            text = if (isBound) "添加其他家人绑定（获取绑定码）" else "生成 6 位亲情绑定码",
+                            fontSize = 15.sp,
+                            color = SgColors.PineDark
+                        )
+                    }
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            showSettingsDialog = false
                             showServerDialog = true
                         }
                     ) {
@@ -718,69 +806,76 @@ fun ElderHomeScreen(
     }
 }
 
+private fun buildElderFriendlyAdvice(app: AppAuditDto): String {
+    val name = app.appName.ifBlank { "这个软件" }
+    val raw = app.elderSpeech.trim()
+    val hasTechTerms = raw.contains("阶段一") || raw.contains("Token", ignoreCase = true) ||
+        raw.contains("LLM", ignoreCase = true) || raw.contains("random_forest", ignoreCase = true) ||
+        raw.contains("gbdt", ignoreCase = true)
+    if (raw.isNotBlank() && !hasTechTerms) {
+        return raw
+    }
+    return when {
+        app.controlStatus == "BLOCKED" -> "家人已帮您禁止打开「$name」，请放心不用管它。"
+        app.riskLevel in setOf("CRITICAL", "HIGH") ->
+            "请注意！软件「$name」不太安全，可能会乱弹广告或骗您误点，建议不要继续使用，已自动告知您的家人。"
+        else -> "软件「$name」使用时请多留心，不要随意点击里面的广告或领奖按钮。"
+    }
+}
+
 @Composable
 private fun ElderAppAuditCard(
     app: AppAuditDto,
     onSpeak: () -> Unit
 ) {
-    val isRisky = app.riskLevel in setOf("CRITICAL", "HIGH") && app.controlStatus != "TRUSTED"
+    val isHighRisk = app.controlStatus == "BLOCKED" || app.riskLevel in setOf("CRITICAL", "HIGH")
+    val plainAdvice = buildElderFriendlyAdvice(app)
+
     WarmCard(
-        borderColor = if (isRisky) SgColors.Danger.copy(alpha = 0.5f) else SgColors.Border
+        borderColor = if (isHighRisk) SgColors.Danger.copy(alpha = 0.55f) else SgColors.Amber.copy(alpha = 0.45f)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = app.appName.ifBlank { app.packageName },
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SgColors.InkPrimary
-                )
-                if (app.isSideloaded) {
-                    Text(
-                        text = "非官方商店安装",
-                        fontSize = 13.sp,
-                        color = SgColors.Amber,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-            RiskBadge(app.riskLevel, app.controlStatus, fontSize = 14.sp)
-        }
-
-        if (app.highRiskPerms.isNotEmpty() && isRisky) {
-            Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "涉及敏感权限：${app.highRiskPerms.take(4).joinToString("、")}",
-                fontSize = 15.sp,
-                color = SgColors.Danger,
-                lineHeight = 22.sp
+                text = app.appName.ifBlank { "可疑软件" },
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = SgColors.InkPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            val badgeText = when {
+                app.controlStatus == "BLOCKED" -> "已禁止打开"
+                app.riskLevel in setOf("CRITICAL", "HIGH") -> "有风险 · 别点"
+                else -> "多留心"
+            }
+            StatusPill(
+                text = badgeText,
+                textColor = if (isHighRisk) SgColors.Danger else SgColors.Amber,
+                bgColor = if (isHighRisk) SgColors.DangerSoft else SgColors.AmberSoft,
+                fontSize = 14.sp
             )
         }
 
-        if (app.elderSpeech.isNotBlank() || app.summary.isNotBlank()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = if (isRisky && app.elderSpeech.isNotBlank()) app.elderSpeech else app.summary,
-                fontSize = 16.sp,
-                color = SgColors.InkSecondary,
-                lineHeight = 23.sp
-            )
-        }
+        Spacer(modifier = Modifier.height(10.dp))
 
-        if (isRisky) {
-            Spacer(modifier = Modifier.height(12.dp))
-            OutlinedButton(
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, SgColors.Pine),
-                onClick = onSpeak
-            ) {
-                Text("语音读给我听", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = SgColors.PineDark)
-            }
+        Text(
+            text = plainAdvice,
+            fontSize = 17.sp,
+            color = SgColors.InkSecondary,
+            lineHeight = 25.sp
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.2.dp, SgColors.Pine),
+            onClick = onSpeak
+        ) {
+            Text("语音读给我听", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SgColors.PineDark)
         }
     }
 }

@@ -29,6 +29,9 @@ object RuntimeBus {
     private val _elderHealthScore = MutableStateFlow(100)
     val elderHealthScore = _elderHealthScore.asStateFlow()
 
+    private val _boundGuardians = MutableStateFlow<List<String>>(emptyList())
+    val boundGuardians = _boundGuardians.asStateFlow()
+
     private val _elderApps = MutableStateFlow<List<AppAuditDto>>(emptyList())
     val elderApps = _elderApps.asStateFlow()
 
@@ -73,6 +76,10 @@ object RuntimeBus {
 
     fun updateElderHealthScore(score: Int) {
         _elderHealthScore.value = score
+    }
+
+    fun updateBoundGuardians(names: List<String>) {
+        _boundGuardians.value = names
     }
 
     fun addElderRecord(title: String, message: String, riskLevel: String, isFamilyVoice: Boolean = false) {

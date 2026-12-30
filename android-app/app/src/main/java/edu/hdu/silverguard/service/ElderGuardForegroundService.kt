@@ -132,22 +132,16 @@ class ElderGuardForegroundService : Service() {
             if (isHighRisk) {
                 val appLabel = audit.appName.ifBlank { scanned.appName }
                 val speech = audit.elderSpeech.ifBlank {
-                    "请注意！刚刚安装的软件《$appLabel》风险很高，索要了多项敏感权限，请不要打开，已同步通知您的家人。"
+                    "请注意！刚刚安装的软件《$appLabel》不太安全，可能会乱弹广告或骗您误点，建议不要打开，已经告诉您的家人。"
                 }
                 executeDirective(
                     DirectiveDto(
                         action = "SHOW_WARNING_OVERLAY",
                         riskLevel = audit.riskLevel,
-                        title = "刚安装的新软件存在高风险：《$appLabel》",
-                        message = audit.summary.ifBlank { speech },
+                        title = "刚安装的《$appLabel》有风险",
+                        message = speech,
                         elderSpeech = speech
                     )
-                )
-            } else {
-                RuntimeBus.addElderRecord(
-                    title = "新装应用自动体检完成",
-                    message = "已自动检查新安装的《${audit.appName}》，当前状态：${if (audit.riskLevel == "MEDIUM") "需留意" else "安全"}。",
-                    riskLevel = audit.riskLevel
                 )
             }
         } catch (_: Exception) {
@@ -192,6 +186,11 @@ class ElderGuardForegroundService : Service() {
                             elderName = prefs.elderName
                         )
                         RuntimeBus.updateElderHealthScore(res.healthScore)
+                        val names = res.boundGuardians.ifEmpty {
+                            if (res.boundGuardianCount > 0) listOf("家人") else emptyList()
+                        }
+                        prefs.boundGuardians = names
+                        RuntimeBus.updateBoundGuardians(names)
                     } catch (_: Exception) {
                         // Retry on next heartbeat cycle
                     }
@@ -230,15 +229,6 @@ class ElderGuardForegroundService : Service() {
                         if (apps.isNotEmpty()) {
                             val res = SilverGuardApp.instance.api.uploadAppScan(apps)
                             RuntimeBus.updateElderScan(res.healthScore, res.apps)
-                            RuntimeBus.addElderRecord(
-                                title = "定期云端巡检完成",
-                                message = if (res.highRiskCount > 0) {
-                                    "共巡检 ${res.apps.size} 款软件，发现 ${res.highRiskCount} 个高风险应用，已同步告知家人。"
-                                } else {
-                                    "共巡检 ${res.apps.size} 款软件，当前全部安全。"
-                                },
-                                riskLevel = if (res.highRiskCount > 0) "HIGH" else "SAFE"
-                            )
                         }
                     } catch (_: Exception) {
                     }
@@ -349,6 +339,29 @@ class ElderGuardForegroundService : Service() {
                     val cmdEl = obj.get("command") ?: return
                     val cmd = SilverGuardApp.instance.api.gson.fromJson(cmdEl, RemoteCommandDto::class.java)
                     handleRemoteCommand(cmd)
+                }
+                "BINDING_UPDATED" -> {
+                    val prevEmpty = RuntimeBus.boundGuardians.value.isEmpty()
+                    val count = obj.get("bound_guardian_count")?.asInt ?: 0
+                    val arr = obj.getAsJsonArray("bound_guardians")
+                    val names = mutableListOf<String>()
+                    arr?.forEach { el ->
+                        val s = el.asString?.trim().orEmpty()
+                        if (s.isNotBlank()) names.add(s)
+                    }
+                    val finalNames = if (names.isEmpty() && count > 0) listOf("家人") else names
+                    SilverGuardApp.instance.prefs.boundGuardians = finalNames
+                    RuntimeBus.updateBoundGuardians(finalNames)
+                    if (prevEmpty && finalNames.isNotEmpty()) {
+                        val who = finalNames.joinToString("、")
+                        RuntimeBus.addElderRecord(
+                            title = "亲情守护已绑定",
+                            message = "您的手机已和 $who 绑定成功，今后有危险会自动提醒家人。",
+                            riskLevel = "SAFE",
+                            isFamilyVoice = true
+                        )
+                        SpeechHelper.speak(applicationContext, "已成功绑定 $who 守护您的手机，请放心使用。")
+                    }
                 }
                 "PONG" -> Unit
             }
