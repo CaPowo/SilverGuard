@@ -1,0 +1,112 @@
+@import "tailwindcss";
+
+:root {
+  /* Restrained Warm Parchment Palette — 90% neutral, 8% pine, 2% danger */
+  --sg-canvas: #F5EEDC;
+  --sg-sidebar: #EFE6D2;
+  --sg-surface: #FDFBF5;
+  --sg-subtle: #F7F1E3;
+  --sg-border: #E5DCC7;
+  --sg-border-strong: #D4C8AE;
+  --sg-ink: #26221C;
+  --sg-ink-secondary: #6E6558;
+  --sg-ink-muted: #968C7C;
+  --sg-pine: #2D6A4F;
+  --sg-pine-hover: #23553F;
+  --sg-danger: #B91C1C;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: "Inter", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: var(--sg-canvas);
+  color: var(--sg-ink);
+  margin: 0;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Clean, breathable warm ivory card */
+.sg-card {
+  background-color: var(--sg-surface);
+  border: 1px solid var(--sg-border);
+  border-radius: 14px;
+}
+
+.sg-input {
+  background-color: var(--sg-surface);
+  border: 1px solid var(--sg-border-strong);
+  border-radius: 10px;
+  padding: 0.55rem 0.85rem;
+  color: var(--sg-ink);
+  font-size: 0.875rem;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sg-input:focus {
+  border-color: var(--sg-pine);
+  box-shadow: 0 0 0 3px rgba(45, 106, 79, 0.12);
+}
+
+.sg-input::placeholder {
+  color: var(--sg-ink-muted);
+}
+
+.sg-btn-primary {
+  background-color: var(--sg-pine);
+  color: #FDFBF5;
+  border-radius: 10px;
+  font-weight: 600;
+  transition: background-color 0.15s ease;
+}
+
+.sg-btn-primary:hover:not(:disabled) {
+  background-color: var(--sg-pine-hover);
+}
+
+.sg-btn-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sg-btn-secondary {
+  background-color: transparent;
+  border: 1px solid var(--sg-border-strong);
+  color: var(--sg-ink);
+  border-radius: 10px;
+  font-weight: 500;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.sg-btn-secondary:hover:not(:disabled) {
+  background-color: var(--sg-subtle);
+  border-color: #C2B496;
+}
+
+.sg-btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Subtle warm scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #D9CEB6;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #C4B699;
+}
