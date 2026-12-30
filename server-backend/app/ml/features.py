@@ -197,6 +197,15 @@ TRUSTED_PACKAGE_PREFIXES = SYSTEM_ECOSYSTEM_PREFIXES + (
     "com.hicorenational.antifraud",
     "cn.hsa.app",
     "com.tencent.weread",
+    "com.taobao.taobao",
+    "com.jingdong.app.mall",
+    "com.xunmeng.pinduoduo",
+    "tv.danmaku.bili",
+    "com.ss.android.ugc.aweme",
+    "com.xingin.xhs",
+    "ctrip.android.view",
+    "com.netease.cloudmusic",
+    "com.tencent.qqmusic",
 )
 
 # Verified official production APK signing certificate SHA-256 fingerprints (anti-spoofing pins).
@@ -258,6 +267,7 @@ def verify_official_signature(package_name: str, cert_sha256: str) -> str:
 BAIT_KEYWORDS = (
     "领鸡蛋", "免费鸡蛋", "免费领", "领红包", "走路赚钱", "计步赚钱", "看视频赚钱", "天天领",
     "强力清理", "极速清理", "清理大师", "垃圾清理", "手机降温", "病毒查杀", "省电大师", "省电王",
+    "速清", "全能速清", "清垃圾", "清内存",
     "wifi万能", "免费wifi", "极速wifi", "福利", "大奖", "抽奖", "提现", "红包", "免费送",
     "领现金", "赚金币", "极速版", "免费听书", "领米面", "领话费", "抢红包", "一元购",
 )
@@ -265,8 +275,8 @@ BAIT_KEYWORDS = (
 UTILITY_KEYWORDS = (
     "日历", "万年历", "老黄历", "黄历", "手电筒", "天气", "计算器", "记算器", "机算器",
     "计步", "广场舞", "戏曲", "养生", "壁纸", "铃声", "闹钟", "便签", "扫描", "食谱",
-    "相册", "放大镜", "听书", "小说", "清理", "省电", "降温", "指南针", "录音笔", "菜谱",
-    "流量", "电池",
+    "相册", "放大镜", "听书", "小说", "清理", "速清", "全能", "加速", "优化", "省电",
+    "降温", "指南针", "录音笔", "菜谱", "流量", "电池",
 )
 
 COMM_FINANCE_KEYWORDS = (
@@ -410,6 +420,14 @@ def extract_high_risk_labels(permissions: Iterable[str], behaviors: Iterable[str
     for k, zh in SENSITIVE_PERM_LABELS.items():
         if k in perms or k in behs:
             labels.append(zh)
+    launcher_write_cnt = sum(
+        1
+        for p in perms
+        if ("launcher" in p.lower() or "homeshell" in p.lower())
+        and ("write_settings" in p.lower() or "write_database" in p.lower() or "install_shortcut" in p.lower())
+    )
+    if launcher_write_cnt >= 4:
+        labels.append(f"批量读写各厂商桌面布局({launcher_write_cnt}项，常用于隐身/伪装图标)")
     if any("剪贴板" in b or "clipboard" in b.lower() for b in behs) and "读取手机剪贴板" not in labels:
         labels.append("读取手机剪贴板")
     if any("自启" in b or "boot" in b.lower() for b in behs) and "开机静默自启" not in labels:
@@ -464,7 +482,17 @@ def extract_feature_dict(
     )
     p_acc = 1.0 if "android.permission.BIND_ACCESSIBILITY_SERVICE" in perms else 0.0
     p_boot = 1.0 if "android.permission.RECEIVE_BOOT_COMPLETED" in perms else 0.0
-    p_shortcut = 1.0 if "com.android.launcher.permission.INSTALL_SHORTCUT" in perms else 0.0
+    launcher_write_cnt = sum(
+        1
+        for p in perms
+        if ("launcher" in p.lower() or "homeshell" in p.lower())
+        and ("write_settings" in p.lower() or "write_database" in p.lower() or "install_shortcut" in p.lower())
+    )
+    p_shortcut = (
+        1.0
+        if ("com.android.launcher.permission.INSTALL_SHORTCUT" in perms or launcher_write_cnt >= 4)
+        else 0.0
+    )
     p_get_tasks = 1.0 if "android.permission.GET_TASKS" in perms else 0.0
     p_write_settings = 1.0 if "android.permission.WRITE_SETTINGS" in perms else 0.0
     p_kill_bg = (

@@ -414,7 +414,7 @@ async def evaluate_window_telemetry(
                 action = "SHOW_WARNING_OVERLAY"
                 culprit_pkg = prev_3rd["package_name"]
                 culprit_name = prev_3rd.get("app_name") or culprit_pkg
-        # 4b) Rapid 3-hop package switching within 4 seconds involving non-trusted app
+        # 4b) Rapid 3-hop package switching within 4 seconds involving browser/downloader/installer or non-trusted jump
         if not detected_type:
             now = time.time()
             recent_4s = [
@@ -424,7 +424,11 @@ async def evaluate_window_telemetry(
                 and not any(h["package_name"].lower().startswith(x) for x in OFFICIAL_APP_STORE_PREFIXES)
             ]
             distinct_pkgs = list(dict.fromkeys(h["package_name"] for h in recent_4s))
-            if len(distinct_pkgs) >= 3 and any(not _is_trusted_or_system(p) for p in distinct_pkgs):
+            has_risky_landing = any(
+                any(h in p.lower() for h in BROWSER_OR_INSTALLER_HINTS)
+                for p in distinct_pkgs
+            )
+            if len(distinct_pkgs) >= 3 and has_risky_landing and any(not _is_trusted_or_system(p) for p in distinct_pkgs):
                 detected_type = "ILLEGAL_JUMP"
                 action = "SHOW_WARNING_OVERLAY"
                 culprit_pkg = next(p for p in distinct_pkgs if not _is_trusted_or_system(p))

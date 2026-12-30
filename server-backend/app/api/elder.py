@@ -272,11 +272,15 @@ async def upload_device_app_scan(
                 control_status="NORMAL",
             )
             db.add(audit_obj)
-        # Zero-tolerance post-install protection: automatically lock CRITICAL non-system apps
+        # Zero-tolerance post-install protection: automatically lock CRITICAL or high-confidence HIGH (>=75) non-system apps
+        should_auto_block = (
+            audit_obj.risk_level == "CRITICAL"
+            or (audit_obj.risk_level == "HIGH" and int(audit_obj.risk_score) >= 75)
+        )
         if (
             auto_block_critical
             and not app_in.is_system_app
-            and audit_obj.risk_level == "CRITICAL"
+            and should_auto_block
             and audit_obj.control_status != "TRUSTED"
         ):
             if audit_obj.control_status != "BLOCKED":

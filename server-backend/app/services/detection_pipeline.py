@@ -290,12 +290,18 @@ async def analyze_app_static_pipeline(
     llm_out = await call_llm_with_failover(db, sys_prompt, usr_prompt)
     if llm_out:
         parsed, engine_tag, provider_name = llm_out
+        llm_score = max(0, min(100, int(parsed.get("risk_score", fallback["risk_score"]))))
         lvl = str(parsed.get("risk_level", fallback["risk_level"])).upper()
         if lvl not in ("SAFE", "MEDIUM", "HIGH", "CRITICAL"):
             lvl = fallback["risk_level"]
+        # Enforce score-level floor consistency (e.g. score >= 80 is always CRITICAL)
+        if llm_score >= 80:
+            lvl = "CRITICAL"
+        elif llm_score >= 55 and lvl in ("SAFE", "MEDIUM"):
+            lvl = "HIGH"
         used_model_name = f"{provider_name}/{engine_tag}"
         final_stage2 = {
-            "risk_score": max(0, min(100, int(parsed.get("risk_score", fallback["risk_score"])))),
+            "risk_score": llm_score,
             "risk_level": lvl,
             "summary": str(parsed.get("summary", fallback["summary"])),
             "mismatch_reason": str(parsed.get("mismatch_reason", fallback["mismatch_reason"])),
