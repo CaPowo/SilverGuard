@@ -62,7 +62,7 @@ const currentNavTitle = computed(() => {
 async function handleLogout() {
   realtime.disconnect()
   await auth.logout()
-  router.replace('/login')
+  router.replace('/admin/login')
 }
 </script>
 

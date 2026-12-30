@@ -18,6 +18,12 @@ const routes: RouteRecordRaw[] = [
     meta: { guestOnly: true, title: '登录 · 银龄守护盾' },
   },
   {
+    path: '/admin/login',
+    name: 'admin-login',
+    component: () => import('@/views/admin/AdminLoginView.vue'),
+    meta: { adminLoginOnly: true, title: '平台管理员登录 · 银龄守护盾' },
+  },
+  {
     path: '/guardian',
     component: () => import('@/layouts/GuardianLayout.vue'),
     meta: { requiresAuth: true },
@@ -99,6 +105,14 @@ router.beforeEach(async (to) => {
     await auth.bootstrap()
   }
 
+  if (to.meta.adminLoginOnly) {
+    if (auth.isAuthenticated && auth.isAdmin) {
+      realtime.connect()
+      return '/admin/intelligence'
+    }
+    return true
+  }
+
   if (to.meta.guestOnly && auth.isAuthenticated) {
     realtime.connect()
     return auth.isAdmin ? '/admin/intelligence' : '/guardian'
@@ -106,7 +120,8 @@ router.beforeEach(async (to) => {
 
   if (to.meta.requiresAuth && !auth.isAuthenticated) {
     realtime.disconnect()
-    return { path: '/login', query: { redirect: to.fullPath } }
+    const loginPath = to.meta.requiresAdmin ? '/admin/login' : '/login'
+    return { path: loginPath, query: { redirect: to.fullPath } }
   }
 
   if (to.meta.requiresAdmin && !auth.isAdmin) {
