@@ -65,6 +65,12 @@ object RuntimeBus {
         _elderApps.value = apps
     }
 
+    fun mergeSingleElderAudit(score: Int, audit: AppAuditDto) {
+        _elderHealthScore.value = score
+        val merged = _elderApps.value.filterNot { it.packageName == audit.packageName } + audit
+        _elderApps.value = merged.sortedByDescending { it.riskScore }
+    }
+
     fun updateElderHealthScore(score: Int) {
         _elderHealthScore.value = score
     }

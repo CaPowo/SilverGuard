@@ -47,56 +47,83 @@ object AppScanner {
 
         val items = mutableListOf<AppScanItemReq>()
         for (pkgInfo in packages) {
-            val appInfo = pkgInfo.applicationInfo ?: continue
-            val pkgName = pkgInfo.packageName ?: continue
-            if (pkgName == selfPkg) continue
-
-            val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-            val isUpdatedSystem = (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-            // Include user-installed apps and updated OEM apps (skip pure immutable system components)
-            if (isSystem && !isUpdatedSystem) continue
-
-            val appName = try {
-                pm.getApplicationLabel(appInfo)?.toString()?.trim().orEmpty().ifBlank { pkgName }
-            } catch (_: Exception) {
-                pkgName
-            }
-            val versionName = pkgInfo.versionName ?: "1.0"
-            val perms = pkgInfo.requestedPermissions?.filter { !it.isNullOrBlank() }?.distinct().orEmpty()
-
-            val installerPkg = resolveInstallerPackage(pm, pkgName)
-            val isSideloaded = installerPkg.isNullOrBlank() || installerPkg !in OFFICIAL_INSTALLERS
-            val installerSource = when {
-                installerPkg.isNullOrBlank() -> "未知来源侧载"
-                installerPkg in OFFICIAL_INSTALLERS -> "官方应用商店 ($installerPkg)"
-                else -> "第三方渠道侧载 ($installerPkg)"
-            }
-
-            val rawBehaviors = mutableListOf<String>()
-            if ("android.permission.RECEIVE_BOOT_COMPLETED" in perms && !pkgInfo.receivers.isNullOrEmpty()) {
-                rawBehaviors.add("开机自启广播")
-            }
-            val hasAccessibilitySvc = pkgInfo.services?.any { svc ->
-                svc.permission == "android.permission.BIND_ACCESSIBILITY_SERVICE"
-            } == true
-            if (hasAccessibilitySvc) {
-                rawBehaviors.add("声明无障碍服务组件")
-            }
-
-            items.add(
-                AppScanItemReq(
-                    packageName = pkgName,
-                    appName = appName,
-                    versionName = versionName,
-                    installerSource = installerSource,
-                    isSideloaded = isSideloaded,
-                    permissions = perms,
-                    sensitiveBehaviors = rawBehaviors,
-                    blacklistHit = false
-                )
-            )
+            extractSinglePackageInfo(pm, selfPkg, pkgInfo)?.let { items.add(it) }
         }
         return items.sortedBy { it.appName }
+    }
+
+    /**
+     * Scans a single newly installed/updated package immediately upon ACTION_PACKAGE_ADDED.
+     * Pure thin-client fact extraction (zero local risk logic).
+     */
+    fun scanSinglePackage(context: Context, packageName: String): AppScanItemReq? {
+        val selfPkg = context.packageName
+        if (packageName.isBlank() || packageName == selfPkg) return null
+        val pm = context.packageManager
+        val flags = PackageManager.GET_PERMISSIONS or PackageManager.GET_RECEIVERS or PackageManager.GET_SERVICES
+        val pkgInfo = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(packageName, flags)
+            }
+        } catch (_: Exception) {
+            return null
+        }
+        return extractSinglePackageInfo(pm, selfPkg, pkgInfo)
+    }
+
+    private fun extractSinglePackageInfo(
+        pm: PackageManager,
+        selfPkg: String,
+        pkgInfo: PackageInfo
+    ): AppScanItemReq? {
+        val appInfo = pkgInfo.applicationInfo ?: return null
+        val pkgName = pkgInfo.packageName ?: return null
+        if (pkgName == selfPkg) return null
+
+        val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        val isUpdatedSystem = (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        if (isSystem && !isUpdatedSystem) return null
+
+        val appName = try {
+            pm.getApplicationLabel(appInfo)?.toString()?.trim().orEmpty().ifBlank { pkgName }
+        } catch (_: Exception) {
+            pkgName
+        }
+        val versionName = pkgInfo.versionName ?: "1.0"
+        val perms = pkgInfo.requestedPermissions?.filter { !it.isNullOrBlank() }?.distinct().orEmpty()
+
+        val installerPkg = resolveInstallerPackage(pm, pkgName)
+        val isSideloaded = installerPkg.isNullOrBlank() || installerPkg !in OFFICIAL_INSTALLERS
+        val installerSource = when {
+            installerPkg.isNullOrBlank() -> "未知来源侧载"
+            installerPkg in OFFICIAL_INSTALLERS -> "官方应用商店 ($installerPkg)"
+            else -> "第三方渠道侧载 ($installerPkg)"
+        }
+
+        val rawBehaviors = mutableListOf<String>()
+        if ("android.permission.RECEIVE_BOOT_COMPLETED" in perms && !pkgInfo.receivers.isNullOrEmpty()) {
+            rawBehaviors.add("开机自启广播")
+        }
+        val hasAccessibilitySvc = pkgInfo.services?.any { svc ->
+            svc.permission == "android.permission.BIND_ACCESSIBILITY_SERVICE"
+        } == true
+        if (hasAccessibilitySvc) {
+            rawBehaviors.add("声明无障碍服务组件")
+        }
+
+        return AppScanItemReq(
+            packageName = pkgName,
+            appName = appName,
+            versionName = versionName,
+            installerSource = installerSource,
+            isSideloaded = isSideloaded,
+            permissions = perms,
+            sensitiveBehaviors = rawBehaviors,
+            blacklistHit = false
+        )
     }
 
     private fun resolveInstallerPackage(pm: PackageManager, packageName: String): String? {

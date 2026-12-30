@@ -4,14 +4,17 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.google.gson.JsonParser
 import edu.hdu.silverguard.MainActivity
 import edu.hdu.silverguard.R
@@ -36,13 +39,30 @@ class ElderGuardForegroundService : Service() {
     private var heartbeatJob: Job? = null
     private var reconnectJob: Job? = null
     private var pendingPollJob: Job? = null
+    private var periodicScanJob: Job? = null
     private var pingJob: Job? = null
     private val handledCommandIds = Collections.synchronizedSet(mutableSetOf<Long>())
+    private var packageReceiverRegistered = false
+
+    private val packageInstallReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action != Intent.ACTION_PACKAGE_ADDED && action != Intent.ACTION_PACKAGE_REPLACED) return
+            // Skip intermediate PACKAGE_ADDED emitted during an in-place update (PACKAGE_REPLACED follows)
+            if (action == Intent.ACTION_PACKAGE_ADDED && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
+                return
+            }
+            val pkg = intent.data?.schemeSpecificPart?.trim().orEmpty()
+            if (pkg.isBlank() || pkg == packageName) return
+            scope.launch { inspectNewlyInstalledPackage(pkg) }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
         SpeechHelper.init(this)
+        registerPackageInstallReceiver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -60,9 +80,78 @@ class ElderGuardForegroundService : Service() {
     override fun onDestroy() {
         activeInstance = null
         RuntimeBus.setElderWsConnected(false)
+        unregisterPackageInstallReceiver()
         closeWebSocket()
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun registerPackageInstallReceiver() {
+        if (packageReceiverRegistered) return
+        try {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_ADDED)
+                addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addDataScheme("package")
+            }
+            ContextCompat.registerReceiver(
+                this,
+                packageInstallReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+            packageReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterPackageInstallReceiver() {
+        if (!packageReceiverRegistered) return
+        try {
+            unregisterReceiver(packageInstallReceiver)
+        } catch (_: Exception) {
+        }
+        packageReceiverRegistered = false
+    }
+
+    /**
+     * Defense Line 2: Instant post-install scan triggered within ~1s of ACTION_PACKAGE_ADDED,
+     * before the elder even opens the newly installed app.
+     */
+    private suspend fun inspectNewlyInstalledPackage(pkg: String) {
+        val prefs = SilverGuardApp.instance.prefs
+        if (prefs.role != AppRole.ELDER || !prefs.hasElderCredentials()) return
+        delay(600L) // Give PackageManager a brief moment to commit metadata
+        val scanned = AppScanner.scanSinglePackage(applicationContext, pkg) ?: return
+        try {
+            val res = SilverGuardApp.instance.api.uploadAppScan(listOf(scanned))
+            val audit = res.apps.firstOrNull() ?: return
+            RuntimeBus.mergeSingleElderAudit(res.healthScore, audit)
+
+            val isHighRisk = audit.riskLevel in setOf("CRITICAL", "HIGH") && audit.controlStatus != "TRUSTED"
+            if (isHighRisk) {
+                val appLabel = audit.appName.ifBlank { scanned.appName }
+                val speech = audit.elderSpeech.ifBlank {
+                    "请注意！刚刚安装的软件《$appLabel》风险很高，索要了多项敏感权限，请不要打开，已同步通知您的家人。"
+                }
+                executeDirective(
+                    DirectiveDto(
+                        action = "SHOW_WARNING_OVERLAY",
+                        riskLevel = audit.riskLevel,
+                        title = "刚安装的新软件存在高风险：《$appLabel》",
+                        message = audit.summary.ifBlank { speech },
+                        elderSpeech = speech
+                    )
+                )
+            } else {
+                RuntimeBus.addElderRecord(
+                    title = "新装应用自动体检完成",
+                    message = "已自动检查新安装的《${audit.appName}》，当前状态：${if (audit.riskLevel == "MEDIUM") "需留意" else "安全"}。",
+                    riskLevel = audit.riskLevel
+                )
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun startAsForeground() {
@@ -126,6 +215,35 @@ class ElderGuardForegroundService : Service() {
                     } catch (_: Exception) {
                     }
                 }
+            }
+        }
+
+        // Defense Line 4: Periodic silent background full scan (initial sync if empty + every 6 hours)
+        periodicScanJob?.cancel()
+        periodicScanJob = scope.launch {
+            delay(25_000L)
+            while (isActive) {
+                val prefs = SilverGuardApp.instance.prefs
+                if (prefs.role == AppRole.ELDER && prefs.hasElderCredentials()) {
+                    try {
+                        val apps = AppScanner.scanInstalledThirdPartyApps(applicationContext)
+                        if (apps.isNotEmpty()) {
+                            val res = SilverGuardApp.instance.api.uploadAppScan(apps)
+                            RuntimeBus.updateElderScan(res.healthScore, res.apps)
+                            RuntimeBus.addElderRecord(
+                                title = "定期云端巡检完成",
+                                message = if (res.highRiskCount > 0) {
+                                    "共巡检 ${res.apps.size} 款软件，发现 ${res.highRiskCount} 个高风险应用，已同步告知家人。"
+                                } else {
+                                    "共巡检 ${res.apps.size} 款软件，当前全部安全。"
+                                },
+                                riskLevel = if (res.highRiskCount > 0) "HIGH" else "SAFE"
+                            )
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+                delay(PERIODIC_SCAN_INTERVAL_MS)
             }
         }
     }
@@ -336,6 +454,7 @@ class ElderGuardForegroundService : Service() {
         const val ACTION_START = "edu.hdu.silverguard.ELDER_START"
         const val ACTION_STOP = "edu.hdu.silverguard.ELDER_STOP"
         private const val NOTIF_ID = 1001
+        private const val PERIODIC_SCAN_INTERVAL_MS = 6L * 60L * 60L * 1000L
 
         @Volatile
         var activeInstance: ElderGuardForegroundService? = null
