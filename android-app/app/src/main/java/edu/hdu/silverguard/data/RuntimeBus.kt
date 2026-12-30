@@ -1,0 +1,97 @@
+package edu.hdu.silverguard.data
+
+import edu.hdu.silverguard.data.model.AppAuditDto
+import edu.hdu.silverguard.data.model.DirectiveDto
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class ElderGuardRecord(
+    val timeText: String,
+    val title: String,
+    val message: String,
+    val riskLevel: String,
+    val isFamilyVoice: Boolean = false
+)
+
+object RuntimeBus {
+    // ---------- Elder Live State ----------
+    private val _elderWsConnected = MutableStateFlow(false)
+    val elderWsConnected = _elderWsConnected.asStateFlow()
+
+    private val _accessibilityActive = MutableStateFlow(false)
+    val accessibilityActive = _accessibilityActive.asStateFlow()
+
+    private val _elderHealthScore = MutableStateFlow(100)
+    val elderHealthScore = _elderHealthScore.asStateFlow()
+
+    private val _elderApps = MutableStateFlow<List<AppAuditDto>>(emptyList())
+    val elderApps = _elderApps.asStateFlow()
+
+    private val _elderRecords = MutableStateFlow<List<ElderGuardRecord>>(emptyList())
+    val elderRecords = _elderRecords.asStateFlow()
+
+    private val _activeFamilyNotice = MutableStateFlow<String?>(null)
+    val activeFamilyNotice = _activeFamilyNotice.asStateFlow()
+
+    private val _remoteScanRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val remoteScanRequests = _remoteScanRequests.asSharedFlow()
+
+    // Live directive channel delivered from WS/HTTP -> AccessibilityService Overlay Executor
+    private val _cloudDirectives = MutableSharedFlow<DirectiveDto>(extraBufferCapacity = 16)
+    val cloudDirectives = _cloudDirectives.asSharedFlow()
+
+    // ---------- Child Live State ----------
+    private val _childWsConnected = MutableStateFlow(false)
+    val childWsConnected = _childWsConnected.asStateFlow()
+
+    private val _childRefreshSignals = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val childRefreshSignals = _childRefreshSignals.asSharedFlow()
+
+    fun setElderWsConnected(connected: Boolean) {
+        _elderWsConnected.value = connected
+    }
+
+    fun setAccessibilityActive(active: Boolean) {
+        _accessibilityActive.value = active
+    }
+
+    fun updateElderScan(score: Int, apps: List<AppAuditDto>) {
+        _elderHealthScore.value = score
+        _elderApps.value = apps
+    }
+
+    fun updateElderHealthScore(score: Int) {
+        _elderHealthScore.value = score
+    }
+
+    fun addElderRecord(title: String, message: String, riskLevel: String, isFamilyVoice: Boolean = false) {
+        val now = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val item = ElderGuardRecord(now, title, message, riskLevel, isFamilyVoice)
+        _elderRecords.value = (listOf(item) + _elderRecords.value).take(30)
+    }
+
+    fun showFamilyNotice(message: String?) {
+        _activeFamilyNotice.value = message
+    }
+
+    fun emitCloudDirective(directive: DirectiveDto) {
+        _cloudDirectives.tryEmit(directive)
+    }
+
+    fun emitRemoteScanRequest() {
+        _remoteScanRequests.tryEmit(Unit)
+    }
+
+    fun setChildWsConnected(connected: Boolean) {
+        _childWsConnected.value = connected
+    }
+
+    fun emitChildRefresh(reason: String) {
+        _childRefreshSignals.tryEmit(reason)
+    }
+}
