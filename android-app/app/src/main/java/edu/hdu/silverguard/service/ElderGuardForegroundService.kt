@@ -232,8 +232,10 @@ class ElderGuardForegroundService : Service() {
                         RuntimeBus.updatePrimaryGuardian(pName, res.primaryGuardianAvatar)
                         RuntimeBus.updateOverlayAutoActionSeconds(res.overlayAutoActionSeconds)
                         val blockedSet = res.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                        val trustedSet = res.trustedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
                         prefs.blockedPackages = blockedSet
                         RuntimeBus.updateBlockedPackages(blockedSet)
+                        RuntimeBus.syncControlListsFromHeartbeat(blockedSet, trustedSet)
                     } catch (_: Exception) {
                         // Retry on next heartbeat cycle
                     }
@@ -386,6 +388,9 @@ class ElderGuardForegroundService : Service() {
                 "REMOTE_COMMAND" -> {
                     val cmdEl = obj.get("command") ?: return
                     val cmd = SilverGuardApp.instance.api.gson.fromJson(cmdEl, RemoteCommandDto::class.java)
+                    if (obj.has("health_score") && !obj.get("health_score").isJsonNull) {
+                        RuntimeBus.updateElderHealthScore(obj.get("health_score").asInt)
+                    }
                     handleRemoteCommand(cmd)
                 }
                 "BINDING_UPDATED" -> {
@@ -474,6 +479,7 @@ class ElderGuardForegroundService : Service() {
                     val updated = SilverGuardApp.instance.prefs.blockedPackages + pkg
                     SilverGuardApp.instance.prefs.blockedPackages = updated
                     RuntimeBus.updateBlockedPackages(updated)
+                    RuntimeBus.updateAppControlStatus(pkg, "BLOCKED")
                 }
                 val name = cmd.targetAppName?.takeIf { it.isNotBlank() } ?: pkg.ifBlank { "可疑应用" }
                 val text = "家人已将《$name》加入拦截保护，如再次打开守护盾将自动为您关闭。"
@@ -498,9 +504,10 @@ class ElderGuardForegroundService : Service() {
                     val updated = SilverGuardApp.instance.prefs.blockedPackages - pkg
                     SilverGuardApp.instance.prefs.blockedPackages = updated
                     RuntimeBus.updateBlockedPackages(updated)
+                    RuntimeBus.updateAppControlStatus(pkg, "TRUSTED")
                 }
                 val name = cmd.targetAppName?.takeIf { it.isNotBlank() } ?: pkg.ifBlank { "该应用" }
-                RuntimeBus.addElderRecord("已标记信任应用", "家人已将《$name》标记为信任应用。", "SAFE")
+                RuntimeBus.addElderRecord("已标记信任应用", "家人已将《$name》标记为信任应用，可放心使用。", "SAFE")
             }
             "TRIGGER_SCAN" -> {
                 RuntimeBus.addElderRecord("收到远程体检指令", "正在按家人要求扫描本机应用安全状态…", "MEDIUM")

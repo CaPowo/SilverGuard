@@ -211,8 +211,10 @@ fun ElderHomeScreen(
                 RuntimeBus.updatePrimaryGuardian(pName, hb.primaryGuardianAvatar)
                 RuntimeBus.updateOverlayAutoActionSeconds(hb.overlayAutoActionSeconds)
                 val blockedSet = hb.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                val trustedSet = hb.trustedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
                 prefs.blockedPackages = blockedSet
                 RuntimeBus.updateBlockedPackages(blockedSet)
+                RuntimeBus.syncControlListsFromHeartbeat(blockedSet, trustedSet)
             } catch (_: Exception) {
             }
         }

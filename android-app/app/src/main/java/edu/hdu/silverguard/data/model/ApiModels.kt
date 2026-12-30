@@ -76,6 +76,7 @@ data class HeartbeatData(
     @SerializedName("guard_enabled") val guardEnabled: Boolean = false,
     @SerializedName("health_score") val healthScore: Int = 100,
     @SerializedName("blocked_packages") val blockedPackages: List<String> = emptyList(),
+    @SerializedName("trusted_packages") val trustedPackages: List<String> = emptyList(),
     @SerializedName("bound_guardian_count") val boundGuardianCount: Int = 0,
     @SerializedName("bound_guardians") val boundGuardians: List<String> = emptyList(),
     @SerializedName("primary_guardian_name") val primaryGuardianName: String = "",

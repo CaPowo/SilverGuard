@@ -122,6 +122,25 @@ object RuntimeBus {
         _blockedPackages.value = _blockedPackages.value - clean
     }
 
+    fun updateAppControlStatus(packageName: String, controlStatus: String) {
+        val clean = packageName.trim()
+        if (clean.isBlank()) return
+        _elderApps.value = _elderApps.value.map { app ->
+            if (app.packageName == clean) app.copy(controlStatus = controlStatus) else app
+        }
+    }
+
+    fun syncControlListsFromHeartbeat(blocked: Set<String>, trusted: Set<String>) {
+        if (_elderApps.value.isEmpty()) return
+        _elderApps.value = _elderApps.value.map { app ->
+            when {
+                app.packageName in blocked && app.controlStatus != "BLOCKED" -> app.copy(controlStatus = "BLOCKED")
+                app.packageName in trusted && app.controlStatus != "TRUSTED" -> app.copy(controlStatus = "TRUSTED")
+                else -> app
+            }
+        }
+    }
+
     fun updateElderHealthScore(score: Int) {
         _elderHealthScore.value = score
     }
