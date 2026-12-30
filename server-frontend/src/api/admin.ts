@@ -8,6 +8,8 @@ import type {
   DynamicSystemConfig,
   FeatureSampleItem,
   LlmFetchModelsData,
+  LlmPromptDefaultsData,
+  LlmPromptTestResultData,
   LlmProviderItem,
   LlmTestResultData,
   MlAlgorithm,
@@ -88,6 +90,17 @@ export const adminApi = {
     provider_type: 'openai_compatible' | 'ollama'
     provider_id?: number | null
   }) => apiPost<LlmFetchModelsData>('/api/v1/admin/llm-providers/fetch-models', payload),
+
+  getLlmPromptDefaults: () => apiGet<LlmPromptDefaultsData>('/api/v1/admin/llm-prompts/defaults'),
+
+  testLlmPrompt: (payload: {
+    scene: 'static' | 'dynamic'
+    system_prompt: string
+    sample_input: Record<string, unknown>
+    provider_id?: number | null
+    temperature?: number
+    force_json_object?: boolean
+  }) => apiPost<LlmPromptTestResultData>('/api/v1/admin/llm-providers/test-prompt', payload),
 
   resetLlmProviderCooldown: (providerId: number) =>
     apiPost<{ provider: LlmProviderItem }>(`/api/v1/admin/llm-providers/${providerId}/reset-cooldown`),

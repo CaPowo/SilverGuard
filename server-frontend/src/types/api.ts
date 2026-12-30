@@ -250,6 +250,10 @@ export interface DynamicSystemConfig {
   bind_max_attempts_per_min: number
   llm_enable_stage2: boolean
   llm_fallback_on_all_failed: boolean
+  llm_temperature: number
+  llm_force_json_object: boolean
+  llm_static_system_prompt: string
+  llm_dynamic_system_prompt: string
   popup_keywords: string[]
   sensitive_settings_keywords: string[]
 }
@@ -370,5 +374,32 @@ export interface LlmFetchModelsData {
   count: number
   latency_ms: number | null
   endpoint: string
+  error: string | null
+}
+
+export interface LlmPromptSceneDefault {
+  default_system_prompt: string
+  sample_input: Record<string, unknown>
+  output_schema: Record<string, string>
+}
+
+export interface LlmPromptDefaultsData {
+  static: LlmPromptSceneDefault
+  dynamic: LlmPromptSceneDefault
+  default_temperature: number
+  default_force_json_object: boolean
+}
+
+export interface LlmPromptTestResultData {
+  ok: boolean
+  provider_name: string
+  model_name: string
+  latency_ms: number
+  tokens_used: number
+  status_code: number
+  raw_content: string
+  parsed_json: Record<string, unknown> | null
+  json_valid: boolean
+  missing_fields: string[]
   error: string | null
 }
