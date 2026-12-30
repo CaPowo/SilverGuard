@@ -27,7 +27,7 @@ from app.ml.features import (
 from app.ml.registry import model_registry
 from app.models.entities import LlmCache, ThreatIntelligence
 from app.services.llm_gateway import call_llm_with_failover
-from app.services.policy_store import get_policy
+from app.services.policy_store import DEFAULT_STATIC_SYSTEM_PROMPT, get_policy
 
 
 def _score_to_level(score: int) -> str:
@@ -208,6 +208,9 @@ async def analyze_app_static_pipeline(
         else f"[三区间路由] 阶段一得分 {effective_score} 落入灰区 [{t_low}, {t_high}) → 触发阶段二多平台 LLM 语义二次确认"
     )
 
+    sys_prompt = str(policy.get("llm_static_system_prompt") or DEFAULT_STATIC_SYSTEM_PROMPT).strip()
+    prompt_sig = hashlib.md5(sys_prompt.encode("utf-8")).hexdigest()[:8]
+
     # 4. Dual-Level Cache (L1 TTLStore -> L2 PostgreSQL llm_cache)
     sig_raw = json.dumps(
         {
@@ -218,6 +221,7 @@ async def analyze_app_static_pipeline(
             "sideload": is_sideloaded,
             "blacklist_hit": bool(blacklist_hit),
             "stage2_enabled": bool(policy.get("llm_enable_stage2", True)),
+            "prompt_sig": prompt_sig,
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -268,17 +272,6 @@ async def analyze_app_static_pipeline(
     final_stage2 = fallback
     used_model_name = "semantic-fallback"
 
-    sys_prompt = (
-        "你是专注保护中国老年人手机安全的反诈与移动安全专家。"
-        "阶段一机器学习模型已提取 40 维双视角特征并对目标应用给出可疑评分，现交由你进行阶段二语义二次确认。"
-        "请结合应用宣称功能与敏感权限/特征贡献，判断是否存在功能-权限语义背离（若为合理通信/工具类可降级防误报）。"
-        "严格只输出一个 JSON 对象："
-        '{"risk_score": 0-100整数, "risk_level": "SAFE|MEDIUM|HIGH|CRITICAL", '
-        '"summary": "一句话风险结论(<=32字)", '
-        '"mismatch_reason": "功能与权限语义背离分析报告(80-150字)", '
-        '"elder_speech": "给老年人语音播报的大白话提醒(<=60字)", '
-        '"child_advice": "给子女的具体处置建议(<=70字)"}'
-    )
     usr_prompt = json.dumps(
         {
             "app_name": app_name,

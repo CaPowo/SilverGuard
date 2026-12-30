@@ -50,6 +50,15 @@ class LlmFetchModelsReq(BaseModel):
     timeout_seconds: int = Field(default=15, ge=3, le=60)
 
 
+class LlmPromptTestReq(BaseModel):
+    scene: str = Field(default="static", pattern="^(static|dynamic)$")
+    system_prompt: str = Field(..., min_length=10, max_length=4000)
+    sample_input: dict[str, Any] = Field(default_factory=dict)
+    provider_id: int | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=1.5)
+    force_json_object: bool | None = None
+
+
 class DynamicConfigUpdateReq(BaseModel):
     ml_threshold_low: int | None = Field(default=None, ge=5, le=80)
     ml_threshold_high: int | None = Field(default=None, ge=15, le=98)
@@ -63,6 +72,10 @@ class DynamicConfigUpdateReq(BaseModel):
     bind_max_attempts_per_min: int | None = Field(default=None, ge=2, le=30)
     llm_enable_stage2: bool | None = None
     llm_fallback_on_all_failed: bool | None = None
+    llm_temperature: float | None = Field(default=None, ge=0.0, le=1.5)
+    llm_force_json_object: bool | None = None
+    llm_static_system_prompt: str | None = Field(default=None, min_length=10, max_length=4000)
+    llm_dynamic_system_prompt: str | None = Field(default=None, min_length=10, max_length=4000)
     popup_keywords: list[str] | None = None
     sensitive_settings_keywords: list[str] | None = None
 

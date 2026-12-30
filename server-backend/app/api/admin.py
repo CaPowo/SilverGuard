@@ -27,6 +27,7 @@ from app.schemas.admin import (
     CommunityCreateReq,
     DynamicConfigUpdateReq,
     LlmFetchModelsReq,
+    LlmPromptTestReq,
     LlmProviderCreateReq,
     LlmProviderUpdateReq,
     ThreatVerdictReq,
@@ -34,8 +35,18 @@ from app.schemas.admin import (
 )
 from app.schemas.device import serialize_device, serialize_event
 from app.services.intelligence import build_admin_intelligence_overview
-from app.services.llm_gateway import fetch_provider_models, serialize_llm_provider, test_provider_connectivity
-from app.services.policy_store import get_policy, update_policy_in_db
+from app.services.llm_gateway import (
+    fetch_provider_models,
+    serialize_llm_provider,
+    test_prompt_against_pool,
+    test_provider_connectivity,
+)
+from app.services.policy_store import (
+    DEFAULT_DYNAMIC_SYSTEM_PROMPT,
+    DEFAULT_STATIC_SYSTEM_PROMPT,
+    get_policy,
+    update_policy_in_db,
+)
 
 router = APIRouter(prefix="/api/v1/admin", tags=["Global Admin · Intelligence, LLM Pool & Config"])
 
@@ -242,6 +253,75 @@ async def fetch_llm_provider_models(
         api_key=api_key,
         provider_type=req.provider_type,
         timeout_seconds=req.timeout_seconds,
+    )
+    return ok_response(res)
+
+
+@router.get("/llm-prompts/defaults")
+async def get_llm_prompt_defaults(_admin: User = Depends(require_admin)) -> dict[str, Any]:
+    return ok_response(
+        {
+            "static": {
+                "default_system_prompt": DEFAULT_STATIC_SYSTEM_PROMPT,
+                "sample_input": {
+                    "app_name": "手机清理垃圾大师",
+                    "package_name": "com.keep.mobile",
+                    "is_sideloaded": True,
+                    "blacklist_hit": False,
+                    "stage1_algorithm": "random_forest",
+                    "stage1_score": 76,
+                    "stage1_explanations": [
+                        "[现代高危护栏] 清理工具类却申请悬浮窗/未知来源安装/后台自启",
+                        "[语义背离] 宣称工具功能与多项高危敏感权限显著冲突",
+                    ],
+                    "sensitive_permissions": ["悬浮窗权限", "请求安装未知应用", "开机自启动", "读取手机状态"],
+                    "detected_behaviors": ["开机自启广播"],
+                },
+                "output_schema": {
+                    "risk_score": "0-100 整数（最终风险分）",
+                    "risk_level": "SAFE | MEDIUM | HIGH | CRITICAL",
+                    "summary": "一句话风险结论（≤32字）",
+                    "mismatch_reason": "功能与权限语义背离分析报告（80-150字）",
+                    "elder_speech": "给老年人语音播报的大白话提醒（≤60字）",
+                    "child_advice": "给子女的具体处置建议（≤70字）",
+                },
+            },
+            "dynamic": {
+                "default_system_prompt": DEFAULT_DYNAMIC_SYSTEM_PROMPT,
+                "sample_input": {
+                    "app_name": "免费领鸡蛋",
+                    "package_name": "edu.hdu.demo.freeeggs",
+                    "event_type": "AD_POPUP",
+                    "visible_text": "恭喜中大奖！免费领30枚土鸡蛋 88元现金红包 立即领取 跳过(9s)",
+                    "jump_chain": "edu.hdu.demo.freeeggs -> com.android.packageinstaller",
+                },
+                "output_schema": {
+                    "risk_level": "MEDIUM | HIGH | CRITICAL",
+                    "title": "精炼告警标题（≤26字）",
+                    "ai_analysis": "专业反诈研判（60-120字）",
+                    "elder_speech": "清晰温和适老语音提醒（≤55字）",
+                },
+            },
+            "default_temperature": 0.2,
+            "default_force_json_object": False,
+        }
+    )
+
+
+@router.post("/llm-providers/test-prompt")
+async def test_llm_prompt(
+    req: LlmPromptTestReq,
+    _admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    res = await test_prompt_against_pool(
+        db=db,
+        scene=req.scene,
+        system_prompt=req.system_prompt,
+        sample_input=req.sample_input,
+        provider_id=req.provider_id,
+        temperature=req.temperature,
+        force_json_object=req.force_json_object,
     )
     return ok_response(res)
 

@@ -24,7 +24,7 @@ from app.services.intelligence import (
     recalculate_device_health_score,
 )
 from app.services.llm_gateway import call_llm_with_failover
-from app.services.policy_store import get_policy
+from app.services.policy_store import DEFAULT_DYNAMIC_SYSTEM_PROMPT, get_policy
 from app.services.ws_manager import ws_manager
 
 LAUNCHER_OR_SYSTEM_IGNORE = (
@@ -129,10 +129,7 @@ async def _enrich_dynamic_event(
         }
 
     # Try multi-provider LLM failover pool for richer semantic verification
-    sys_prompt = (
-        "你是老年人手机反诈专家。后端动态行为引擎捕获到可疑窗口遥测，请输出严格 JSON："
-        '{"risk_level":"MEDIUM|HIGH|CRITICAL","title":"精炼告警标题(<=26字)","ai_analysis":"专业反诈研判(60-120字)","elder_speech":"清晰温和适老语音提醒(<=55字)"}'
-    )
+    sys_prompt = str(get_policy().get("llm_dynamic_system_prompt") or DEFAULT_DYNAMIC_SYSTEM_PROMPT).strip()
     usr_prompt = json.dumps(
         {
             "app_name": app_name,

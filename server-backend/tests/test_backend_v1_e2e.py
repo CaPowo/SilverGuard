@@ -331,6 +331,42 @@ async def test_configs_fallback_switch_blacklist_hit_and_llm_pool_crud_failover(
     assert fm2.status_code == 200 and fm2.json()["data"]["count"] == 2
     assert seen_model_auth == ["sk-direct-test", "sk-deepseek-secret-1111"]
 
+    # GET /llm-prompts/defaults + PUT custom prompt + POST /llm-providers/test-prompt (including <think> stripping)
+    defs = await client.get("/api/v1/admin/llm-prompts/defaults", headers=hdr_admin)
+    assert defs.status_code == 200 and "static" in defs.json()["data"] and "dynamic" in defs.json()["data"]
+
+    async def fake_think_post(base_url, api_key, model_name, timeout_seconds, system_prompt, user_prompt):
+        return 200, {
+            "choices": [
+                {
+                    "message": {
+                        "content": '<think>分析中...</think>\n```json\n{"risk_score": 89, "risk_level": "CRITICAL", "summary": "高危流氓软件", "mismatch_reason": "功能与权限严重背离", "elder_speech": "危险软件别点", "child_advice": "建议立即拉黑"}\n```'
+                    }
+                }
+            ],
+            "usage": {"total_tokens": 215},
+        }
+
+    monkeypatch.setattr(llm_gateway, "_post_chat_completion", fake_think_post)
+    tp = await client.post(
+        "/api/v1/admin/llm-providers/test-prompt",
+        json={
+            "scene": "static",
+            "system_prompt": defs.json()["data"]["static"]["default_system_prompt"],
+            "sample_input": defs.json()["data"]["static"]["sample_input"],
+            "provider_id": p2["id"],
+            "temperature": 0.15,
+        },
+        headers=hdr_admin,
+    )
+    assert tp.status_code == 200
+    tp_d = tp.json()["data"]
+    assert tp_d["ok"] is True and tp_d["json_valid"] is True and tp_d["missing_fields"] == []
+    assert tp_d["parsed_json"]["risk_score"] == 89
+
+    # Restore fake_post for failover test
+    monkeypatch.setattr(llm_gateway, "_post_chat_completion", fake_post)
+
     # 402 automatic failover
     call_trace.clear()
     scan_r = await client.post(

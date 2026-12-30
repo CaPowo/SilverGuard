@@ -13,6 +13,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.responses import ApiError
 from app.models.entities import AdminAuditLog, SystemConfig
 
+DEFAULT_STATIC_SYSTEM_PROMPT = (
+    "你是专注保护中国老年人手机安全的反诈与移动安全专家。"
+    "阶段一机器学习模型已提取 40 维双视角特征并对目标应用给出可疑评分，现交由你进行阶段二语义二次确认。"
+    "请结合应用宣称功能与敏感权限/特征贡献，判断是否存在功能-权限语义背离（若为合理通信/工具类可降级防误报）。"
+    "严格只输出一个 JSON 对象："
+    '{"risk_score": 0-100整数, "risk_level": "SAFE|MEDIUM|HIGH|CRITICAL", '
+    '"summary": "一句话风险结论(<=32字)", '
+    '"mismatch_reason": "功能与权限语义背离分析报告(80-150字)", '
+    '"elder_speech": "给老年人语音播报的大白话提醒(<=60字)", '
+    '"child_advice": "给子女的具体处置建议(<=70字)"}'
+)
+
+DEFAULT_DYNAMIC_SYSTEM_PROMPT = (
+    "你是老年人手机反诈专家。后端动态行为引擎捕获到可疑窗口遥测，请输出严格 JSON："
+    '{"risk_level":"MEDIUM|HIGH|CRITICAL","title":"精炼告警标题(<=26字)",'
+    '"ai_analysis":"专业反诈研判(60-120字)","elder_speech":"清晰温和适老语音提醒(<=55字)"}'
+)
+
 DEFAULT_POLICY: dict[str, Any] = {
     "ml_threshold_low": 35,
     "ml_threshold_high": 85,
@@ -26,6 +44,10 @@ DEFAULT_POLICY: dict[str, Any] = {
     "bind_max_attempts_per_min": 5,
     "llm_enable_stage2": True,
     "llm_fallback_on_all_failed": True,
+    "llm_temperature": 0.2,
+    "llm_force_json_object": False,
+    "llm_static_system_prompt": DEFAULT_STATIC_SYSTEM_PROMPT,
+    "llm_dynamic_system_prompt": DEFAULT_DYNAMIC_SYSTEM_PROMPT,
     "popup_keywords": [
         "免费领鸡蛋", "土鸡蛋", "恭喜中大奖", "恭喜您中奖", "88元", "现金红包",
         "立即领取", "剩余名额", "跳过(", "一键清理病毒", "允许安装未知来源", "开启权限",

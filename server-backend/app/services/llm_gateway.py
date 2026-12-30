@@ -23,14 +23,18 @@ from app.services.policy_store import get_policy
 
 def _extract_json_block(text: str) -> dict[str, Any] | None:
     text = (text or "").strip()
+    # Strip reasoning-model <think>...</think> tags if present
+    text = re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.IGNORECASE).strip()
     try:
-        return json.loads(text)
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else None
     except Exception:
         pass
     match = re.search(r"\{[\s\S]*\}", text)
     if match:
         try:
-            return json.loads(match.group(0))
+            parsed = json.loads(match.group(0))
+            return parsed if isinstance(parsed, dict) else None
         except Exception:
             return None
     return None
@@ -83,14 +87,18 @@ async def _post_chat_completion(
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    payload = {
+    policy = get_policy()
+    temperature = float(policy.get("llm_temperature", 0.2))
+    payload: dict[str, Any] = {
         "model": model_name,
-        "temperature": 0.2,
+        "temperature": temperature,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
+    if bool(policy.get("llm_force_json_object", False)):
+        payload["response_format"] = {"type": "json_object"}
     async with httpx.AsyncClient(timeout=float(timeout_seconds)) as client:
         resp = await client.post(url, headers=headers, json=payload)
         try:
@@ -317,6 +325,136 @@ async def test_provider_connectivity(provider: LlmProvider) -> dict[str, Any]:
     except Exception as exc:
         latency_ms = round((time.perf_counter() - start) * 1000, 1)
         return {"reachable": False, "latency_ms": latency_ms, "status_code": 0, "error": str(exc)[:200]}
+
+
+async def test_prompt_against_pool(
+    db: AsyncSession,
+    scene: str,
+    system_prompt: str,
+    sample_input: dict[str, Any],
+    provider_id: int | None = None,
+    temperature: float | None = None,
+    force_json_object: bool | None = None,
+) -> dict[str, Any]:
+    """Dry-run an admin-edited System Prompt + sample JSON input against a live provider without mutating audits."""
+    provider: LlmProvider | None = None
+    if provider_id is not None:
+        provider = await db.get(LlmProvider, provider_id)
+    else:
+        provider = (
+            await db.execute(
+                select(LlmProvider)
+                .where(LlmProvider.is_enabled.is_(True))
+                .order_by(LlmProvider.priority.asc(), LlmProvider.id.asc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    if not provider:
+        return {
+            "ok": False,
+            "provider_name": "",
+            "model_name": "",
+            "latency_ms": 0.0,
+            "tokens_used": 0,
+            "status_code": 0,
+            "raw_content": "",
+            "parsed_json": None,
+            "json_valid": False,
+            "missing_fields": [],
+            "error": "当前未找到可用或已启用的 LLM 供应商通道，请先添加一个通道",
+        }
+
+    api_key = decrypt_secret(provider.api_key_encrypted)
+    if provider.provider_type == "openai_compatible" and not api_key:
+        return {
+            "ok": False,
+            "provider_name": provider.name,
+            "model_name": provider.model_name,
+            "latency_ms": 0.0,
+            "tokens_used": 0,
+            "status_code": 0,
+            "raw_content": "",
+            "parsed_json": None,
+            "json_valid": False,
+            "missing_fields": [],
+            "error": f"通道「{provider.name}」尚未配置有效 API Key",
+        }
+
+    required_fields = (
+        ["risk_score", "risk_level", "summary", "mismatch_reason", "elder_speech", "child_advice"]
+        if scene == "static"
+        else ["risk_level", "title", "ai_analysis", "elder_speech"]
+    )
+    user_prompt = json.dumps(sample_input, ensure_ascii=False)
+    policy = get_policy()
+    prev_temp = policy.get("llm_temperature", 0.2)
+    prev_force = policy.get("llm_force_json_object", False)
+    if temperature is not None:
+        policy["llm_temperature"] = float(temperature)
+    if force_json_object is not None:
+        policy["llm_force_json_object"] = bool(force_json_object)
+
+    start = time.perf_counter()
+    try:
+        status_code, body = await _post_chat_completion(
+            base_url=provider.base_url,
+            api_key=api_key,
+            model_name=provider.model_name,
+            timeout_seconds=min(int(provider.timeout_seconds), 30),
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+        )
+        latency_ms = round((time.perf_counter() - start) * 1000, 1)
+        if status_code == 200 and isinstance(body, dict):
+            raw_content = str(((body.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+            tokens_used = int((body.get("usage") or {}).get("total_tokens", 0))
+            parsed = _extract_json_block(raw_content)
+            missing = [f for f in required_fields if f not in (parsed or {})]
+            return {
+                "ok": True,
+                "provider_name": provider.name,
+                "model_name": provider.model_name,
+                "latency_ms": latency_ms,
+                "tokens_used": tokens_used,
+                "status_code": status_code,
+                "raw_content": raw_content,
+                "parsed_json": parsed,
+                "json_valid": parsed is not None,
+                "missing_fields": missing,
+                "error": None if parsed is not None else "模型返回内容未能解析为合法 JSON 对象",
+            }
+        return {
+            "ok": False,
+            "provider_name": provider.name,
+            "model_name": provider.model_name,
+            "latency_ms": latency_ms,
+            "tokens_used": 0,
+            "status_code": status_code,
+            "raw_content": str(body)[:600],
+            "parsed_json": None,
+            "json_valid": False,
+            "missing_fields": required_fields,
+            "error": f"HTTP {status_code}: {str(body)[:220]}",
+        }
+    except Exception as exc:
+        latency_ms = round((time.perf_counter() - start) * 1000, 1)
+        return {
+            "ok": False,
+            "provider_name": provider.name,
+            "model_name": provider.model_name,
+            "latency_ms": latency_ms,
+            "tokens_used": 0,
+            "status_code": 0,
+            "raw_content": "",
+            "parsed_json": None,
+            "json_valid": False,
+            "missing_fields": required_fields,
+            "error": f"请求异常: {str(exc)[:220]}",
+        }
+    finally:
+        policy["llm_temperature"] = prev_temp
+        policy["llm_force_json_object"] = prev_force
 
 
 async def count_active_llm_providers(db: AsyncSession) -> int:
