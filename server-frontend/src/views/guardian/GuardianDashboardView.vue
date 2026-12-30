@@ -488,7 +488,13 @@ onBeforeUnmount(() => {
               <div class="min-w-0 flex-1 space-y-1">
                 <div class="flex flex-wrap items-center gap-2.5">
                   <span class="font-semibold text-sm text-[#26221C]">{{ app.app_name }}</span>
-                  <RiskBadge :level="app.risk_level" :score="app.risk_score" compact />
+                  <span
+                    v-if="app.control_status === 'TRUSTED'"
+                    class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#E6F2EC] text-[#2D6A4F]"
+                  >
+                    已信任 · 已放行
+                  </span>
+                  <RiskBadge v-else :level="app.risk_level" :score="app.risk_score" compact />
                   <span
                     v-if="app.control_status === 'BLOCKED'"
                     class="text-xs font-medium text-[#B91C1C]"
@@ -799,9 +805,15 @@ onBeforeUnmount(() => {
       <div class="w-full max-w-md h-full bg-[#FDFBF5] border-l border-[#E5DCC7] flex flex-col">
         <div class="px-6 py-5 border-b border-[#ECE4D2] flex items-start justify-between gap-3">
           <div>
-            <div class="flex items-center gap-2.5">
+            <div class="flex flex-wrap items-center gap-2.5">
               <h3 class="text-base font-bold text-[#26221C]">{{ selectedApp.app_name }}</h3>
-              <RiskBadge :level="selectedApp.risk_level" :score="selectedApp.risk_score" />
+              <span
+                v-if="selectedApp.control_status === 'TRUSTED'"
+                class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E6F2EC] text-[#2D6A4F]"
+              >
+                已信任 · 长辈端已放行
+              </span>
+              <RiskBadge v-else :level="selectedApp.risk_level" :score="selectedApp.risk_score" />
             </div>
             <p class="text-xs text-[#968C7C] mt-1">
               {{ selectedApp.installer_source || '来源未知' }}
