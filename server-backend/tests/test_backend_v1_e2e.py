@@ -420,7 +420,20 @@ async def test_dynamic_brain_commands_ack_community_shortcircuit_and_ml_full_flo
     assert hb.json()["data"]["primary_guardian_avatar"] == tiny_png
     assert hb.json()["data"]["overlay_auto_action_seconds"] == 10
 
-    # Smart tiered Pre-Install Gate: blocks high-risk bait APK install, allows official safe app
+    # Smart tiered Pre-Install Gate: blocks high-risk bait APK install, allows official safe app AND never blocks UNINSTALL!
+    for uninstall_txt in (
+        "手机清理垃圾大师 Do you want to uninstall this app? Cancel OK",
+        "手机清理垃圾大师 要卸载此应用吗？ 取消 确定",
+    ):
+        ev_uninst = (
+            await client.post(
+                "/api/v1/elder/telemetry/window",
+                json={"package_name": "com.google.android.packageinstaller", "visible_text": uninstall_txt},
+                headers=dev_hdr,
+            )
+        ).json()["data"]
+        assert ev_uninst["directive"]["action"] == "NOOP"
+
     ev_inst_ok = (
         await client.post(
             "/api/v1/elder/telemetry/window",

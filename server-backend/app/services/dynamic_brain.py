@@ -9,6 +9,7 @@ to `evaluate_window_telemetry()`, and this module decides:
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
@@ -62,6 +63,14 @@ INSTALL_DIALOG_CUES = (
     "do you want to install",
     "install this app",
     "want to install an update",
+)
+
+UNINSTALL_DIALOG_CUES = (
+    "uninstall",
+    "卸载",
+    "移除此应用",
+    "删除此应用",
+    "remove this app",
 )
 
 HIGH_RISK_INSTALL_BAIT_KEYWORDS = (
@@ -255,8 +264,18 @@ async def evaluate_window_telemetry(
     is_installer_pkg = any(pkg.lower().startswith(p) for p in INSTALLER_PACKAGES) or "packageinstaller" in pkg.lower()
     if not detected_type and is_installer_pkg:
         text_l = text.lower()
+        # NEVER block Android's system UNINSTALL confirmation dialog (also hosted by packageinstaller!)
+        is_uninstall_dialog = (
+            "uninstall" in cls_l
+            or any(u in text_l for u in UNINSTALL_DIALOG_CUES)
+        )
+        if is_uninstall_dialog:
+            return _noop_result(int(device.health_score))
+
+        has_install_word = ("安装" in text) or bool(re.search(r"\binstall\b", text_l))
+        has_cancel_word = ("取消" in text) or bool(re.search(r"\bcancel\b", text_l))
         is_install_confirm = any(cue in text_l for cue in INSTALL_DIALOG_CUES) or (
-            ("安装" in text or "install" in text_l) and ("取消" in text or "cancel" in text_l)
+            has_install_word and has_cancel_word
         )
         is_official_safe_name = any(safe_n in text for safe_n in SAFE_OFFICIAL_INSTALL_NAMES)
         if is_install_confirm and not is_official_safe_name:
