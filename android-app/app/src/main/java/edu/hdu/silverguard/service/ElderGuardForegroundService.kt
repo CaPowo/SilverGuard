@@ -9,6 +9,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -147,8 +148,9 @@ class ElderGuardForegroundService : Service() {
     private suspend fun inspectNewlyInstalledPackage(pkg: String) {
         val prefs = SilverGuardApp.instance.prefs
         if (prefs.role != AppRole.ELDER || !prefs.hasElderCredentials()) return
+        // Give AccessibilityService (500ms) first turn so it draws overlay directly on its own context
+        delay(950L)
         if (!RuntimeBus.tryAcquireSingleScanSlot(pkg)) return
-        delay(600L) // Give PackageManager a brief moment to commit metadata
         val scanned = AppScanner.scanSinglePackage(applicationContext, pkg) ?: return
         try {
             val res = SilverGuardApp.instance.api.uploadAppScan(listOf(scanned))
@@ -169,21 +171,23 @@ class ElderGuardForegroundService : Service() {
                 val guardian = prefs.primaryGuardianName.ifBlank { "家人" }
                 val autoSec = prefs.overlayAutoActionSeconds
                 val speech = if (isCriticalAutoBlocked) {
-                    "${guardian}提醒您：刚刚安装的软件《$appLabel》非常危险，守护盾已经帮您自动锁死打不开，点下方按钮可以卸载它，${autoSec}秒后自动收起。"
+                    "${guardian}提醒您：刚刚安装的软件《$appLabel》非常危险，守护盾已经帮您自动锁死打不开，点红色大按钮可以立即卸载，${autoSec}秒后自动收起。"
                 } else {
                     audit.elderSpeech.ifBlank {
                         "${guardian}提醒您：刚刚安装的软件《$appLabel》不太安全，可能会乱弹广告或骗您误点，千万不要打开，已经通知您的家人。"
                     }
                 }
+                val title = if (isCriticalAutoBlocked) "危险软件《$appLabel》已自动锁死" else "刚安装的《$appLabel》有风险"
+                postElderAlertNotification(title, speech)
                 executeDirective(
                     DirectiveDto(
-                        action = "SHOW_WARNING_OVERLAY",
+                        action = if (isCriticalAutoBlocked) "FORCE_HOME_AND_WARN" else "SHOW_WARNING_OVERLAY",
                         riskLevel = audit.riskLevel,
-                        title = if (isCriticalAutoBlocked) "危险软件《$appLabel》已自动锁死" else "刚安装的《$appLabel》有风险",
+                        title = title,
                         message = speech,
                         elderSpeech = speech,
                         autoActionSeconds = autoSec,
-                        targetPackage = if (isCriticalAutoBlocked) pkg else null
+                        targetPackage = pkg
                     )
                 )
             }
@@ -245,6 +249,8 @@ class ElderGuardForegroundService : Service() {
                         prefs.blockedPackages = blockedSet
                         RuntimeBus.updateBlockedPackages(blockedSet)
                         RuntimeBus.syncControlListsFromHeartbeat(blockedSet, trustedSet)
+                        // HyperOS-proof per-package uninstall reconciliation via getPackageInfo(pkg)
+                        reconcileServerPackages(applicationContext, res.auditedPackages)
                     } catch (_: Exception) {
                         // Retry on next heartbeat cycle
                     }
@@ -436,6 +442,17 @@ class ElderGuardForegroundService : Service() {
                         SpeechHelper.speak(applicationContext, "已成功绑定 $who 守护您的手机，请放心使用。")
                     }
                 }
+                "APP_REMOVED" -> {
+                    val pkg = obj.get("package_name")?.asString?.trim().orEmpty()
+                    if (pkg.isNotBlank()) {
+                        SilverGuardApp.instance.prefs.blockedPackages =
+                            SilverGuardApp.instance.prefs.blockedPackages - pkg
+                        RuntimeBus.removeElderApp(pkg)
+                    }
+                    if (obj.has("health_score") && !obj.get("health_score").isJsonNull) {
+                        RuntimeBus.updateElderHealthScore(obj.get("health_score").asInt)
+                    }
+                }
                 "PONG" -> Unit
             }
         } catch (_: Exception) {
@@ -450,11 +467,15 @@ class ElderGuardForegroundService : Service() {
             riskLevel = directive.riskLevel,
             isFamilyVoice = directive.action == "SHOW_FAMILY_MESSAGE"
         )
-        RuntimeBus.emitCloudDirective(directive)
-        if (!isAccessibilityEnabled(applicationContext)) {
-            // Accessibility overlay isn't active: still speak TTS & show high-priority notification
+        val acc = SilverGuardAccessibilityService.activeInstance
+        if (acc != null) {
+            // Direct invocation avoids SharedFlow buffer drop when service was reconnecting
+            acc.dispatchDirectiveFromService(directive)
+        } else {
+            RuntimeBus.emitCloudDirective(directive)
+            // Accessibility service is not actively connected: speak TTS & show high-priority notification immediately
             if (directive.elderSpeech.isNotBlank()) {
-                SpeechHelper.speak(applicationContext, directive.elderSpeech)
+                SpeechHelper.speak(applicationContext, directive.elderSpeech, force = true)
             }
             if (directive.action == "SHOW_FAMILY_MESSAGE") {
                 RuntimeBus.showFamilyNotice(directive.message.ifBlank { directive.elderSpeech })
@@ -524,19 +545,44 @@ class ElderGuardForegroundService : Service() {
                 // Also run scan directly in background so even if UI is minimized it completes!
                 try {
                     val scanned = AppScanner.scanInstalledThirdPartyApps(applicationContext)
-                    val res = SilverGuardApp.instance.api.uploadAppScan(scanned, fullScan = true)
-                    RuntimeBus.updateElderScan(res.healthScore, res.apps)
-                    if (res.blockedPackages.isNotEmpty()) {
+                    if (scanned.isNotEmpty()) {
+                        val res = SilverGuardApp.instance.api.uploadAppScan(scanned, fullScan = true)
+                        RuntimeBus.updateElderScan(res.healthScore, res.apps)
                         val bs = res.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
                         SilverGuardApp.instance.prefs.blockedPackages = bs
                         RuntimeBus.updateBlockedPackages(bs)
-                    }
-                    val speech = if (res.highRiskCount > 0) {
-                        "体检完成，发现 ${res.highRiskCount} 个需要留意的风险应用，已同步告知您的家人。"
+                        reconcileServerPackages(applicationContext, res.auditedPackages)
+                        val speech = if (res.highRiskCount > 0) {
+                            "体检完成，发现 ${res.highRiskCount} 个需要留意的风险应用，已同步告知您的家人。"
+                        } else {
+                            "体检完成，目前手机应用很安全，请放心使用。"
+                        }
+                        SpeechHelper.speak(applicationContext, speech)
                     } else {
-                        "体检完成，目前手机应用很安全，请放心使用。"
+                        // HyperOS/MIUI blank-passed getInstalledPackages(): reconcile every server-audited package individually
+                        val hb = SilverGuardApp.instance.api.sendHeartbeat(
+                            guardEnabled = isAccessibilityEnabled(applicationContext),
+                            deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
+                            elderName = SilverGuardApp.instance.prefs.elderName
+                        )
+                        val stillInstalled = reconcileServerPackages(applicationContext, hb.auditedPackages)
+                        val rescanned = stillInstalled.mapNotNull { AppScanner.scanSinglePackage(applicationContext, it) }
+                        if (rescanned.isNotEmpty()) {
+                            val res = SilverGuardApp.instance.api.uploadAppScan(rescanned, fullScan = false)
+                            RuntimeBus.updateElderScan(res.healthScore, res.apps)
+                            val bs = res.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                            SilverGuardApp.instance.prefs.blockedPackages = bs
+                            RuntimeBus.updateBlockedPackages(bs)
+                            val speech = if (res.highRiskCount > 0) {
+                                "体检完成，发现 ${res.highRiskCount} 个需要留意的风险应用，已同步告知您的家人。"
+                            } else {
+                                "体检完成，目前手机应用很安全，请放心使用。"
+                            }
+                            SpeechHelper.speak(applicationContext, speech)
+                        } else {
+                            SpeechHelper.speak(applicationContext, "体检完成，已清理已卸载软件记录，手机目前很安全。")
+                        }
                     }
-                    SpeechHelper.speak(applicationContext, speech)
                 } catch (_: Exception) {
                 }
             }
@@ -588,6 +634,61 @@ class ElderGuardForegroundService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, ElderGuardForegroundService::class.java))
+        }
+
+        fun isPackageInstalled(context: Context, packageName: String): Boolean {
+            val clean = packageName.trim()
+            if (clean.isBlank()) return false
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.packageManager.getPackageInfo(clean, PackageManager.PackageInfoFlags.of(0L))
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.getPackageInfo(clean, 0)
+                }
+                true
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            } catch (_: Exception) {
+                // Non-NameNotFoundException: assume installed to avoid accidental false deletion
+                true
+            }
+        }
+
+        /**
+         * HyperOS-proof per-package reconciliation:
+         * Even when MIUI/HyperOS blank-passes getInstalledPackages() to empty [],
+         * PackageManager.getPackageInfo(pkg, 0) accurately verifies each audited package.
+         * Any package genuinely uninstalled is deleted immediately from both local UI and backend DB.
+         * Returns the list of packages confirmed still installed on this device.
+         */
+        suspend fun reconcileServerPackages(
+            context: Context,
+            serverAuditedPackages: Collection<String>
+        ): List<String> {
+            val prefs = SilverGuardApp.instance.prefs
+            if (prefs.role != AppRole.ELDER || !prefs.hasElderCredentials()) return emptyList()
+            val candidates = (
+                serverAuditedPackages +
+                    RuntimeBus.elderApps.value.map { it.packageName } +
+                    prefs.blockedPackages
+                ).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+
+            val stillInstalled = mutableListOf<String>()
+            for (pkg in candidates) {
+                if (isPackageInstalled(context, pkg)) {
+                    stillInstalled.add(pkg)
+                } else {
+                    prefs.blockedPackages = prefs.blockedPackages - pkg
+                    RuntimeBus.removeElderApp(pkg)
+                    try {
+                        val r = SilverGuardApp.instance.api.reportAppUninstalled(pkg)
+                        RuntimeBus.updateElderHealthScore(r.healthScore)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            return stillInstalled
         }
 
         fun isAccessibilityEnabled(context: Context): Boolean {

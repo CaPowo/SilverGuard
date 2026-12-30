@@ -1,6 +1,8 @@
 package edu.hdu.silverguard.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,9 +13,11 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.CountDownTimer
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -25,7 +29,9 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import edu.hdu.silverguard.MainActivity
 import edu.hdu.silverguard.R
 import edu.hdu.silverguard.SilverGuardApp
 import edu.hdu.silverguard.data.AppRole
@@ -92,15 +98,21 @@ class SilverGuardAccessibilityService : AccessibilityService() {
     private val ignoredPrefixes = listOf(
         "edu.hdu.silverguard",
         "com.android.systemui",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
         "com.google.android.inputmethod",
         "com.sohu.inputmethod",
         "com.baidu.input",
         "com.iflytek.inputmethod",
+        "com.lbe.security.miui",
         "com.miui.home",
         "com.miui.personalassistant",
         "com.miui.screenshot",
         "com.miui.securitycenter",
+        "com.miui.guardprovider",
         "com.miui.systemadsolution",
+        "com.miui.powerkeeper",
+        "com.xiaomi.account",
         "com.google.android.apps.nexuslauncher",
         "com.android.launcher",
         "com.huawei.android.launcher",
@@ -123,6 +135,7 @@ class SilverGuardAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        activeInstance = this
         isServiceRunning = true
         RuntimeBus.setAccessibilityActive(true)
         val prefs = SilverGuardApp.instance.prefs
@@ -182,7 +195,7 @@ class SilverGuardAccessibilityService : AccessibilityService() {
         if (storeOrSystemScanSkipPrefixes.any { pkg.startsWith(it, ignoreCase = true) }) return
         if (!RuntimeBus.tryAcquireSingleScanSlot(pkg, cooldownMs = if (fromInstall) 8_000L else 60_000L)) return
 
-        if (fromInstall) delay(700L)
+        if (fromInstall) delay(500L)
         val scanned = AppScanner.scanSinglePackage(applicationContext, pkg) ?: return
         try {
             val res = SilverGuardApp.instance.api.uploadAppScan(listOf(scanned))
@@ -212,8 +225,10 @@ class SilverGuardAccessibilityService : AccessibilityService() {
                         "${guardian}提醒您：${prefixText}《$appLabel》风险较高，容易乱弹广告或诱导扣费，建议点下方按钮卸载，已同步通知家人。"
                     }
                 }
+                // Always exit OEM App Store (e.g. com.xiaomi.market) to safe Home on auto-blocked post-install
+                // so HyperOS protected-window overlay restrictions cannot hide the warning card & elder cannot tap "Open".
                 val directive = DirectiveDto(
-                    action = if (isCriticalAutoBlocked && !fromInstall) "FORCE_HOME_AND_WARN" else "SHOW_WARNING_OVERLAY",
+                    action = if (isCriticalAutoBlocked) "FORCE_HOME_AND_WARN" else "SHOW_WARNING_OVERLAY",
                     riskLevel = audit.riskLevel,
                     title = if (isCriticalAutoBlocked) "危险软件《$appLabel》已自动锁死" else "风险预警：《$appLabel》不安全",
                     message = speech,
@@ -222,6 +237,7 @@ class SilverGuardAccessibilityService : AccessibilityService() {
                     targetPackage = pkg
                 )
                 RuntimeBus.addElderRecord(directive.title, speech, audit.riskLevel)
+                postHeadsUpAlertNotification(directive.title, speech)
                 mainHandler.post { executeCloudDirective(directive) }
             }
         } catch (_: Exception) {
@@ -393,6 +409,7 @@ class SilverGuardAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        activeInstance = null
         isServiceRunning = false
         currentForegroundPackage = ""
         RuntimeBus.setAccessibilityActive(false)
@@ -401,6 +418,10 @@ class SilverGuardAccessibilityService : AccessibilityService() {
         directiveCollectorJob?.cancel()
         scope.cancel()
         super.onDestroy()
+    }
+
+    fun dispatchDirectiveFromService(directive: DirectiveDto) {
+        mainHandler.post { executeCloudDirective(directive) }
     }
 
     private fun executeCloudDirective(directive: DirectiveDto) {
@@ -435,10 +456,14 @@ class SilverGuardAccessibilityService : AccessibilityService() {
                     return
                 }
                 performGlobalAction(GLOBAL_ACTION_HOME)
-                showProtectionOverlay(directive, isFamilyCard = false)
                 if (spoken.isNotBlank()) {
                     SpeechHelper.speak(this, spoken, force = true)
                 }
+                // Wait briefly so OEM store / blocked activity closes and desktop is foreground
+                // before drawing overlay (avoids HyperOS protected-window suppression).
+                mainHandler.postDelayed({
+                    showProtectionOverlay(directive, isFamilyCard = false)
+                }, 220L)
             }
             "SHOW_WARNING_OVERLAY" -> {
                 showProtectionOverlay(directive, isFamilyCard = false)
@@ -730,16 +755,37 @@ class SilverGuardAccessibilityService : AccessibilityService() {
         )
         root.addView(card, cardLp)
 
-        val params = WindowManager.LayoutParams(
+        val accessibilityParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         )
 
+        var added = false
         try {
-            wm.addView(root, params)
+            wm.addView(root, accessibilityParams)
+            added = true
+        } catch (_: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(this)) {
+                val fallbackParams = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                    PixelFormat.TRANSLUCENT
+                )
+                try {
+                    wm.addView(root, fallbackParams)
+                    added = true
+                } catch (_: Exception) {
+                    added = false
+                }
+            }
+        }
+
+        if (added) {
             overlayView = root
             startAutoFallbackCountdown(
                 totalSeconds = totalSeconds,
@@ -750,8 +796,39 @@ class SilverGuardAccessibilityService : AccessibilityService() {
                 countdownView = countdownView,
                 primaryBtn = primaryBtn
             )
-        } catch (_: Exception) {
+        } else {
             overlayView = null
+            postHeadsUpAlertNotification(
+                title = directive.title.ifBlank { "银龄守护提醒" },
+                body = directive.message.ifBlank { directive.elderSpeech }
+            )
+        }
+    }
+
+    private fun postHeadsUpAlertNotification(title: String, body: String) {
+        if (title.isBlank() && body.isBlank()) return
+        try {
+            val openIntent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            val pi = PendingIntent.getActivity(
+                this, 202, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notif = NotificationCompat.Builder(this, SilverGuardApp.CHANNEL_URGENT_ALERT)
+                .setSmallIcon(R.drawable.ic_notification_shield)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setDefaults(NotificationCompat.DEFAULT_ALL)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.notify((System.currentTimeMillis() % 10000).toInt() + 3000, notif)
+        } catch (_: Exception) {
         }
     }
 
@@ -889,6 +966,10 @@ class SilverGuardAccessibilityService : AccessibilityService() {
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
 
     companion object {
+        @Volatile
+        var activeInstance: SilverGuardAccessibilityService? = null
+            private set
+
         @Volatile
         var isServiceRunning: Boolean = false
             private set

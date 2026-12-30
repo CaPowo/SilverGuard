@@ -75,6 +75,7 @@ data class HeartbeatData(
     val online: Boolean = true,
     @SerializedName("guard_enabled") val guardEnabled: Boolean = false,
     @SerializedName("health_score") val healthScore: Int = 100,
+    @SerializedName("audited_packages") val auditedPackages: List<String> = emptyList(),
     @SerializedName("blocked_packages") val blockedPackages: List<String> = emptyList(),
     @SerializedName("trusted_packages") val trustedPackages: List<String> = emptyList(),
     @SerializedName("bound_guardian_count") val boundGuardianCount: Int = 0,
@@ -123,6 +124,7 @@ data class AppScanData(
     @SerializedName("high_risk_count") val highRiskCount: Int = 0,
     @SerializedName("auto_blocked_packages") val autoBlockedPackages: List<String> = emptyList(),
     @SerializedName("blocked_packages") val blockedPackages: List<String> = emptyList(),
+    @SerializedName("audited_packages") val auditedPackages: List<String> = emptyList(),
     val apps: List<AppAuditDto> = emptyList()
 )
 

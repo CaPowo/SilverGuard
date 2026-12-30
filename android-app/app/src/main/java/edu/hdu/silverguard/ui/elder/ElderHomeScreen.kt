@@ -133,14 +133,38 @@ fun ElderHomeScreen(
                     AppScanner.scanInstalledThirdPartyApps(context)
                 }
                 if (apps.isEmpty()) {
-                    try {
-                        val res = api.uploadAppScan(emptyList(), fullScan = true)
-                        RuntimeBus.updateElderScan(res.healthScore, emptyList())
-                    } catch (_: Exception) {
-                        RuntimeBus.updateElderScan(100, emptyList())
+                    // OEM ROMs (like Xiaomi HyperOS) may blank-pass getInstalledPackages() to [].
+                    // Reconcile each server-audited package individually via getPackageInfo() instead of wiping!
+                    val hb = api.sendHeartbeat(
+                        guardEnabled = ElderGuardForegroundService.isAccessibilityEnabled(context),
+                        deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
+                        elderName = prefs.elderName
+                    )
+                    val stillInstalled = withContext(Dispatchers.IO) {
+                        ElderGuardForegroundService.reconcileServerPackages(context, hb.auditedPackages)
                     }
-                    statusBanner = "未发现第三方应用，手机非常干净。"
-                    SpeechHelper.speak(context, "体检完成，手机非常干净，请放心使用。")
+                    val rescanned = withContext(Dispatchers.IO) {
+                        stillInstalled.mapNotNull { AppScanner.scanSinglePackage(context, it) }
+                    }
+                    if (rescanned.isNotEmpty()) {
+                        val res = api.uploadAppScan(rescanned, fullScan = false)
+                        RuntimeBus.updateElderScan(res.healthScore, res.apps)
+                        val bs = res.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                        prefs.blockedPackages = bs
+                        RuntimeBus.updateBlockedPackages(bs)
+                        activeTab = 0
+                        if (res.highRiskCount > 0) {
+                            statusBanner = "体检完成：已同步卸载记录，仍有 ${res.highRiskCount} 个风险软件需留意"
+                            SpeechHelper.speak(context, "体检完成，已更新软件状态，仍有 ${res.highRiskCount} 个风险软件需要留意。")
+                        } else {
+                            statusBanner = "体检完成：已检查 ${res.apps.size} 款软件，全部安全"
+                            SpeechHelper.speak(context, "体检完成，检查了 ${res.apps.size} 个软件，目前都很安全，请放心使用。")
+                        }
+                    } else {
+                        RuntimeBus.updateElderScan(hb.healthScore, emptyList())
+                        statusBanner = "体检完成：已同步本机软件状态，当前暂无风险应用。"
+                        SpeechHelper.speak(context, "体检完成，目前没有发现风险软件，请放心使用。")
+                    }
                 } else {
                     val res = api.uploadAppScan(apps, fullScan = true)
                     RuntimeBus.updateElderScan(res.healthScore, res.apps)
@@ -221,6 +245,19 @@ fun ElderHomeScreen(
                 prefs.blockedPackages = blockedSet
                 RuntimeBus.updateBlockedPackages(blockedSet)
                 RuntimeBus.syncControlListsFromHeartbeat(blockedSet, trustedSet)
+                // Immediately prune uninstalled apps & restore still-installed audited list on app start
+                val stillInstalled = withContext(Dispatchers.IO) {
+                    ElderGuardForegroundService.reconcileServerPackages(context, hb.auditedPackages)
+                }
+                if (RuntimeBus.elderApps.value.isEmpty() && stillInstalled.isNotEmpty()) {
+                    val synced = withContext(Dispatchers.IO) {
+                        stillInstalled.mapNotNull { AppScanner.scanSinglePackage(context, it) }
+                    }
+                    if (synced.isNotEmpty()) {
+                        val r = api.uploadAppScan(synced, fullScan = false)
+                        RuntimeBus.updateElderScan(r.healthScore, r.apps)
+                    }
+                }
             } catch (_: Exception) {
             }
         }
