@@ -84,8 +84,9 @@ object AppScanner {
         if (pkgName == selfPkg) return null
 
         val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-        val isUpdatedSystem = (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-        if (isSystem && !isUpdatedSystem) return null
+        // Exclude preinstalled ROM / Google / OEM system apps (e.g. Play Store, Google Maps,
+        // Chrome, Gboard, SystemUI updates) so scans focus cleanly on user-installed apps.
+        if (isSystem) return null
 
         val appName = try {
             pm.getApplicationLabel(appInfo)?.toString()?.trim().orEmpty().ifBlank { pkgName }
