@@ -167,6 +167,14 @@ class RuleTreeScorer(BaseRiskScorer):
             pts = 3 if is_legit_domain else 10
             score += pts
             paths.append(f"[保活子树] 声明开机静默自启权限/组件 (+{pts})")
+        if feat_dict.get("perm_query_all_packages", 0.0) > 0 and feat_dict.get("perm_request_install", 0.0) > 0 and not is_legit_domain:
+            score += 14
+            paths.append("[现代广告子树] 叠加读取全机应用列表 (QUERY_ALL_PACKAGES) + 诱导安装未知应用 (+14)")
+        if feat_dict.get("perm_modern_bg_abuse", 0.0) > 0 and (
+            feat_dict.get("perm_request_install", 0.0) > 0 or feat_dict.get("perm_system_alert_window", 0.0) > 0
+        ) and not is_legit_domain:
+            score += 10
+            paths.append("[现代后台子树] 现代 Android 11+ 全存储/使用统计/保活叠加弹窗或装包能力 (+10)")
 
         # Pure-permission context lift (e.g. NATICUSdroid where has_semantic_context=0)
         if feat_dict.get("has_semantic_context", 1.0) == 0.0:
@@ -212,6 +220,65 @@ class RuleTreeScorer(BaseRiskScorer):
         )
 
 
+def _apply_modern_high_risk_guardrail(
+    score: int,
+    proba: float,
+    feat_dict: dict[str, float],
+) -> tuple[int, float, list[str]]:
+    """
+    Auditable Stage-1 Gray-Zone Guardrail for modern Android 10-15 hijack / ad-wrapper permission
+    combinations that are 100%-zero columns in 2010-2019 historical datasets (NATICUSdroid).
+    Never hard-blocks (>=85) on its own — only guarantees routing into Gray-Zone [35, 85) for
+    Stage-2 LLM semantic confirmation so zero-column dilution cannot silently drop modern threats.
+    """
+    if feat_dict.get("has_semantic_context", 0.0) <= 0.0:
+        return score, proba, []
+    if feat_dict.get("is_trusted_prefix", 0.0) > 0.0:
+        return score, proba, []
+    is_legit_domain = (
+        feat_dict.get("comm_finance_keyword_hits", 0.0) > 0.0
+        and feat_dict.get("bait_keyword_hits", 0.0) == 0.0
+    )
+    if is_legit_domain:
+        return score, proba, []
+
+    notes: list[str] = []
+    floor = 0
+
+    has_acc = feat_dict.get("perm_accessibility", 0.0) > 0.0
+    has_overlay = feat_dict.get("perm_system_alert_window", 0.0) > 0.0
+    has_install = feat_dict.get("perm_request_install", 0.0) > 0.0
+    has_query_all = feat_dict.get("perm_query_all_packages", 0.0) > 0.0
+    has_modern_bg = feat_dict.get("perm_modern_bg_abuse", 0.0) > 0.0
+    has_boot = feat_dict.get("perm_boot_completed", 0.0) > 0.0 or feat_dict.get("behavior_boot_receiver", 0.0) > 0.0
+    has_write_set = feat_dict.get("perm_write_settings", 0.0) > 0.0
+    has_get_tasks = feat_dict.get("perm_get_tasks", 0.0) > 0.0
+    has_audio = feat_dict.get("perm_record_audio", 0.0) > 0.0
+    is_bait = feat_dict.get("bait_keyword_hits", 0.0) > 0.0
+    is_util = feat_dict.get("utility_keyword_hits", 0.0) > 0.0
+
+    # Guardrail 1: Accessibility Service combined with Overlay / Install / Bait on non-accessibility app
+    if has_acc and (has_overlay or has_install or is_bait):
+        floor = max(floor, 65)
+        notes.append("[现代权限护栏] 非无障碍类应用叠加「无障碍全局控制 + 悬浮窗/诱导装包」→ 保底送入灰区交 LLM 复核 (≥65分)")
+
+    # Guardrail 2: Overlay + Install + Modern Android 11+ surveillance/storage abuse
+    if has_overlay and has_install and (has_modern_bg or has_query_all):
+        floor = max(floor, 52)
+        notes.append("[现代权限护栏] 叠加「全局悬浮窗 + 诱导装包 + 全机应用列表/现代后台监控」→ 保底送入灰区交 LLM 复核 (≥52分)")
+
+    # Guardrail 3: Basic utility or bait app carrying modern domestic Ad-SDK install + surveillance bundle
+    if (is_util or is_bait) and has_install and (
+        has_query_all or has_boot or has_overlay or has_write_set or has_audio or has_get_tasks
+    ):
+        floor = max(floor, 48)
+        notes.append("[现代权限护栏] 基础工具/诱饵类应用携带「诱导安装未知应用 + 读取应用列表/自启/改设置/录音」现代广告装包组合 → 保底送入灰区交 LLM 复核 (≥48分)")
+
+    if floor > score:
+        return floor, max(proba, floor / 100.0), notes
+    return score, proba, []
+
+
 class SklearnRiskScorer(BaseRiskScorer):
     """Wraps any scikit-learn binary classifier Pipeline (LR / RF / GBDT / MLP) with Chinese explainability."""
 
@@ -249,6 +316,7 @@ class SklearnRiskScorer(BaseRiskScorer):
         x = vector_from_dict(feat_dict).reshape(1, -1)
         proba = float(self.estimator.predict_proba(x)[0][1])
         score = int(round(max(0.0, min(1.0, proba)) * 100))
+        score, proba, guardrail_notes = _apply_modern_high_risk_guardrail(score, proba, feat_dict)
 
         active_factors: list[tuple[float, str]] = []
         for fname in FEATURE_NAMES:
@@ -264,7 +332,7 @@ class SklearnRiskScorer(BaseRiskScorer):
             )
 
         active_factors.sort(key=lambda t: t[0], reverse=True)
-        explanations = [txt for _, txt in active_factors[:6]]
+        explanations = list(guardrail_notes) + [txt for _, txt in active_factors[:6]]
         if not explanations:
             explanations = [f"[模型推理 · {self.algorithm}] 未触发显著高危特征因子，模型预测恶意概率 {proba:.1%}"]
         else:

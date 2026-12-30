@@ -156,13 +156,15 @@ def _build_seed_corpus() -> list[dict[str, Any]]:
         ("com.alarm.fake01", "大字闹钟领福利"),
     ]
     r1_perm_profiles = [
-        # Mix of classic IMEI-era (with READ_PHONE_STATE) & modern Android 10+ (without READ_PHONE_STATE)
+        # Mix of classic IMEI-era, modern Android 10+ (no READ_PHONE_STATE), & lean 4-perm Accessibility/Overlay bait
         ([P_NET, P_NET_STATE, P_READ_SMS, P_RECV_SMS, P_CONTACTS, P_CALL_LOG, P_OVERLAY, P_INSTALL, P_BOOT, P_PHONE, P_SHORTCUT], ["CLIPBOARD_ACCESS", "开机自启广播"]),
         ([P_NET, P_NET_STATE, P_WIFI_STATE, P_WAKE, P_READ_SMS, P_OVERLAY, P_INSTALL, P_BOOT, P_GET_TASKS, P_QUERY_ALL, P_IGNORE_BATT], ["CLIPBOARD_ACCESS"]),
-        ([P_NET, P_CONTACTS, P_CALL_LOG, P_OVERLAY, P_ACC, P_BOOT, P_WRITE_SETTINGS, P_FULLSCREEN, P_FG_SVC], ["开机自启广播"]),
+        ([P_NET, P_NET_STATE, P_WIFI_STATE, P_CHG_NET, P_CHANGE_WIFI, P_VIBRATE, P_WAKE, P_ACC, P_OVERLAY, P_INSTALL, P_MANAGE_EXT], ["声明无障碍服务组件"]),
         ([P_NET, P_READ_SMS, P_SEND_SMS, P_RECV_SMS, P_PHONE, P_INSTALL, P_BOOT, P_KEYGUARD], ["CLIPBOARD_ACCESS"]),
         ([P_NET, P_WIFI_STATE, P_VIBRATE, P_OVERLAY, P_INSTALL, P_SHORTCUT, P_GET_TASKS, P_KILL_BG, P_BOOT, P_LOC_FINE, P_QUERY_ALL], ["开机自启广播"]),
         ([P_NET, P_READ_SMS, P_CONTACTS, P_AUDIO, P_LOC_FINE, P_OVERLAY, P_WRITE_SETTINGS, P_PHONE, P_USAGE], ["CLIPBOARD_ACCESS"]),
+        ([P_NET, P_NET_STATE, P_WIFI_STATE, P_CHG_NET, P_WAKE, P_BOOT, P_INSTALL, P_FULLSCREEN, P_MANAGE_EXT, P_PHONE], ["开机自启广播"]),
+        ([P_NET, P_NET_STATE, P_WIFI_STATE, P_CHG_NET, P_VIBRATE, P_OVERLAY, P_INSTALL, P_USAGE, P_QUERY_ALL, P_MANAGE_EXT], []),
     ]
     for i, (pkg, name) in enumerate(r1_names):
         perms, behs = r1_perm_profiles[i % len(r1_perm_profiles)]
@@ -234,15 +236,15 @@ def _build_seed_corpus() -> list[dict[str, Any]]:
         ("com.store.health.ad02", "中医经络养生宝"),
     ]
     r2_perm_profiles = [
-        # Classic & modern commercial domestic store adware/cleaners:
-        # Half WITHOUT READ_PHONE_STATE (Android 10+ IMEI deprecation) & half with full commercial SDK
-        # normal permissions (22~30 tracked AOSP perms) so models learn real modern commercial adware!
+        # Classic commercial store adware + modern lean 2025-2026 ad-SDK wrapper fingerprints (3~5 high-risk perms, no READ_PHONE_STATE)
         (_COMMERCIAL_SDK_NORMAL + [P_CLEAR_CACHE, P_CAMERA, P_READ_SMS, P_RECV_SMS, P_CONTACTS, P_OVERLAY, P_INSTALL, P_ACC, P_SHORTCUT, P_GET_TASKS, P_WRITE_SETTINGS, P_KILL_BG, P_AUDIO, P_QUERY_ALL, P_USAGE, P_MANAGE_EXT], ["声明无障碍服务组件", "频繁拉起广告页"]),
         ([P_NET, P_NET_STATE, P_WIFI_STATE, P_OVERLAY, P_BOOT, P_SHORTCUT, P_GET_TASKS, P_WRITE_SETTINGS, P_KILL_BG, P_PHONE, P_QUERY_ALL, P_IGNORE_BATT], ["开机自启广播"]),
         (_COMMERCIAL_SDK_NORMAL + [P_OVERLAY, P_ACC, P_BOOT, P_GET_TASKS, P_KILL_BG, P_KEYGUARD, P_INSTALL, P_SHORTCUT, P_WRITE_SETTINGS, P_USAGE, P_FULLSCREEN, P_QUERY_ALL], ["开机自启广播", "频繁拉起广告页"]),
-        ([P_NET, P_OVERLAY, P_INSTALL, P_BOOT, P_SHORTCUT, P_CHANGE_WIFI, P_LOC_FINE, P_LOC_COARSE, P_PHONE, P_QUERY_ALL], ["开机自启广播"]),
+        ([P_NET, P_NET_STATE, P_WIFI_STATE, P_CHG_NET, P_CHANGE_WIFI, P_FG_SVC, P_VIBRATE, P_WAKE, P_CAMERA, P_LOC_COARSE, P_INSTALL, P_QUERY_ALL, P_AUDIO, P_MANAGE_EXT], []),
         (_COMMERCIAL_SDK_NORMAL + [P_FLASH, P_OVERLAY, P_WRITE_SETTINGS, P_KEYGUARD, P_GET_TASKS, P_BOOT, P_INSTALL, P_SHORTCUT, P_KILL_BG, P_IGNORE_BATT, P_FULLSCREEN], ["后台保活唤醒"]),
+        ([P_NET, P_NET_STATE, P_WIFI_STATE, P_CHG_NET, P_CHANGE_WIFI, P_VIBRATE, P_WAKE, P_OVERLAY, P_INSTALL, P_USAGE, P_QUERY_ALL, P_MANAGE_EXT], []),
         ([P_NET, P_OVERLAY, P_SHORTCUT, P_INSTALL, P_ACC, P_BOOT, P_PHONE, P_CONTACTS, P_QUERY_ALL, P_USAGE], ["CLIPBOARD_ACCESS", "开机自启广播"]),
+        ([P_NET, P_NET_STATE, P_WIFI_STATE, P_CHG_NET, P_CHANGE_WIFI, P_FG_SVC, P_BOOT, P_GET_TASKS, P_INSTALL, P_LOC_FINE], ["开机自启广播"]),
     ]
     for i, (pkg, name) in enumerate(r2_names):
         perms, behs = r2_perm_profiles[i % len(r2_perm_profiles)]
@@ -316,9 +318,11 @@ def _build_seed_corpus() -> list[dict[str, Any]]:
     r3_perm_profiles = [
         ([P_NET, P_NET_STATE, P_READ_SMS, P_RECV_SMS, P_CONTACTS, P_BOOT, P_OVERLAY, P_QUERY_ALL], ["CLIPBOARD_ACCESS"]),
         (_COMMERCIAL_SDK_NORMAL + [P_OVERLAY, P_INSTALL, P_SHORTCUT, P_GET_TASKS, P_BOOT, P_WRITE_SETTINGS, P_KILL_BG, P_QUERY_ALL], ["开机自启广播"]),
-        ([P_NET, P_READ_SMS, P_CALL_LOG, P_CALL_PHONE, P_PHONE, P_BOOT, P_LOC_FINE], ["CLIPBOARD_ACCESS"]),
+        ([P_NET, P_NET_STATE, P_WIFI_STATE, P_CHG_NET, P_CHANGE_WIFI, P_FG_SVC, P_VIBRATE, P_WAKE, P_INSTALL, P_QUERY_ALL, P_AUDIO, P_MANAGE_EXT], []),
         ([P_NET, P_WIFI_STATE, P_ACC, P_OVERLAY, P_BOOT, P_KEYGUARD, P_KILL_BG, P_USAGE, P_IGNORE_BATT], ["开机自启广播"]),
+        ([P_NET, P_NET_STATE, P_WIFI_STATE, P_CHG_NET, P_CHANGE_WIFI, P_FG_SVC, P_BOOT, P_GET_TASKS, P_INSTALL, P_LOC_FINE], ["开机自启广播"]),
         ([P_NET, P_CONTACTS, P_WRITE_CONTACTS, P_SEND_SMS, P_PHONE, P_GET_TASKS, P_BOOT], ["CLIPBOARD_ACCESS"]),
+        ([P_NET, P_NET_STATE, P_WIFI_STATE, P_CHG_NET, P_VIBRATE, P_OVERLAY, P_INSTALL, P_USAGE, P_QUERY_ALL, P_MANAGE_EXT], []),
         (_COMMERCIAL_SDK_NORMAL + [P_OVERLAY, P_WRITE_SETTINGS, P_INSTALL, P_BOOT, P_SHORTCUT, P_PHONE, P_AUDIO, P_FULLSCREEN], ["开机自启广播"]),
     ]
     for i, (pkg, name) in enumerate(r3_names):
@@ -428,10 +432,26 @@ def _build_seed_corpus() -> list[dict[str, Any]]:
         ("com.gotokeep.keep", "Keep健身", [P_NET, P_NET_STATE, P_LOC_FINE, P_CAMERA, P_AUDIO, P_WAKE]),
         ("com.huawei.health", "华为运动健康", [P_NET, P_NET_STATE, P_LOC_FINE, P_LOC_COARSE, P_WAKE, P_VIBRATE]),
     ]
+    from app.ml.features import COMM_FINANCE_KEYWORDS, TRUSTED_PACKAGE_PREFIXES
+
+    # Real 2025-2026 official/comm-finance domestic super-apps (WeChat/DingTalk/Banks/Maps/Gov)
+    # legitimately declare self-update, floating voice/nav window, widget shortcut & boot push.
+    _SUPERAPP_SELF_UPDATE_PERMS = [
+        P_OVERLAY, P_INSTALL, P_BOOT, P_SHORTCUT, P_GET_TASKS, P_WRITE_SETTINGS, P_QUERY_ALL, P_IGNORE_BATT,
+    ]
     for i, (pkg, name, perms) in enumerate(b1_specs):
-        # Half of major commercial legit apps also carry realistic commercial SDK normal permissions
-        # (16~24 tracked AOSP perms) so benign super-apps & commercial adware share the same size range.
-        full_perms = list(dict.fromkeys(list(perms) + (_COMMERCIAL_SDK_NORMAL if i % 2 == 0 and not pkg.startswith("com.android.") else [])))
+        extra: list[str] = []
+        pkg_l = pkg.lower()
+        name_l = name.lower()
+        is_official_or_cf = any(pkg_l.startswith(p.lower()) for p in TRUSTED_PACKAGE_PREFIXES) or any(
+            k in name_l for k in COMM_FINANCE_KEYWORDS
+        )
+        if not pkg.startswith("com.android.") and pkg != "edu.hdu.silverguard":
+            if i % 2 == 0:
+                extra.extend(_COMMERCIAL_SDK_NORMAL)
+            if is_official_or_cf and i % 2 == 0:
+                extra.extend(_SUPERAPP_SELF_UPDATE_PERMS)
+        full_perms = list(dict.fromkeys(list(perms) + extra))
         samples.append(_make(pkg, name, False, full_perms, [], 0, "B1_HIGH_PRIV_LEGIT"))
 
     # =========================================================================
@@ -487,17 +507,17 @@ def _build_seed_corpus() -> list[dict[str, Any]]:
         ("com.translate.youdao", "网易有道词典", [P_NET, P_CAMERA, P_AUDIO]),
         ("com.clean.torch.pure", "纯净手电筒", [P_CAMERA]),
         ("com.clean.magnifier.pure", "极简放大镜", [P_CAMERA]),
-        ("com.clean.calendar.pure", "极简万年历", [P_NET]),
-        ("com.clean.lunar.pure", "简约农历日历", []),
-        ("com.clean.clock.big", "老人大字时钟", [P_VIBRATE]),
-        ("com.clean.alarm.med", "按时吃药提醒", [P_VIBRATE, P_WAKE]),
+        ("com.clean.calendar.pure", "极简万年历", [P_NET, P_NET_STATE, P_WIFI_STATE, P_LOC_FINE, P_LOC_COARSE, P_VIBRATE, P_WAKE]),
+        ("com.clean.lunar.pure", "简约农历日历", [P_NET, P_NET_STATE, P_QUERY_ALL]),
+        ("com.clean.clock.big", "老人大字时钟", [P_VIBRATE, P_FULLSCREEN]),
+        ("com.clean.alarm.med", "按时吃药提醒", [P_VIBRATE, P_WAKE, P_FULLSCREEN]),
         ("com.clean.water.remind", "每日喝水记录", [P_VIBRATE]),
         ("com.clean.bp.log", "家庭血压记录本", []),
         ("com.clean.sugar.log", "血糖健康记录", []),
-        ("com.clean.step.pure", "纯净计步器", []),
-        ("com.clean.unit.calc", "日常单位换算", []),
-        ("com.clean.ruler.pure", "极简直尺测量", []),
-        ("com.clean.level.pure", "简易水平仪", []),
+        ("com.clean.step.pure", "纯净计步器", [P_NET, P_NET_STATE, P_FG_SVC]),
+        ("com.clean.unit.calc", "日常单位换算", [P_NET, P_NET_STATE, P_WIFI_STATE, P_QUERY_ALL]),
+        ("com.clean.ruler.pure", "极简直尺测量", [P_OVERLAY, P_FULLSCREEN]),
+        ("com.clean.level.pure", "简易水平仪", [P_NET, P_NET_STATE, P_KILL_BG, P_QUERY_ALL, P_MANAGE_EXT]),
         ("com.clean.qr.pure", "极简二维码扫描", [P_CAMERA]),
         ("com.clean.pdf.reader", "极简PDF阅读器", [P_READ_EXT]),
         ("com.clean.ebook.local", "本地电子书阅读", [P_READ_EXT]),

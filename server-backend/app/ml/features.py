@@ -128,6 +128,8 @@ SENSITIVE_PERM_LABELS: dict[str, str] = {
     "android.permission.CALL_PHONE": "直接拨打电话",
     "android.permission.SYSTEM_ALERT_WINDOW": "全局悬浮窗弹窗",
     "android.permission.REQUEST_INSTALL_PACKAGES": "诱导安装未知应用",
+    "android.permission.INSTALL_PACKAGES": "系统级静默安装应用",
+    "android.permission.MODIFY_PHONE_STATE": "修改通话与网络状态",
     "android.permission.BIND_ACCESSIBILITY_SERVICE": "无障碍全局控制",
     "android.permission.RECEIVE_BOOT_COMPLETED": "开机静默自启",
     "com.android.launcher.permission.INSTALL_SHORTCUT": "静默创建桌面快捷方式",
@@ -186,9 +188,10 @@ BAIT_KEYWORDS = (
 )
 
 UTILITY_KEYWORDS = (
-    "日历", "万年历", "老黄历", "手电筒", "天气", "计算器", "计步", "广场舞", "戏曲",
-    "养生", "壁纸", "铃声", "闹钟", "便签", "扫描", "食谱", "相册", "放大镜", "听书",
-    "小说", "清理", "省电", "降温", "指南针", "录音笔", "菜谱",
+    "日历", "万年历", "老黄历", "黄历", "手电筒", "天气", "计算器", "记算器", "机算器",
+    "计步", "广场舞", "戏曲", "养生", "壁纸", "铃声", "闹钟", "便签", "扫描", "食谱",
+    "相册", "放大镜", "听书", "小说", "清理", "省电", "降温", "指南针", "录音笔", "菜谱",
+    "流量", "电池",
 )
 
 COMM_FINANCE_KEYWORDS = (
@@ -196,6 +199,7 @@ COMM_FINANCE_KEYWORDS = (
     "银行", "农行", "工行", "建行", "招行", "中行", "交行", "邮储", "医保", "社保", "交管",
     "营业厅", "移动", "联通", "电信", "地图", "导航", "打车", "出行", "外卖", "读屏",
     "安全中心", "手机管家", "手表", "定位", "挂号", "健康码", "政务", "学习强国",
+    "税务", "税费", "铁路", "12306",
 )
 
 _HIGH_RISK_KEYS = (
@@ -250,11 +254,13 @@ TRACKED_AOSP_UNIVERSE: frozenset[str] = frozenset(
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.GET_ACCOUNTS",
         "android.permission.GET_TASKS",
+        "android.permission.INSTALL_PACKAGES",
         "android.permission.INTERNET",
         "android.permission.KILL_BACKGROUND_PROCESSES",
         "android.permission.MANAGE_ACCOUNTS",
         "android.permission.MANAGE_EXTERNAL_STORAGE",
         "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.MODIFY_PHONE_STATE",
         "android.permission.MOUNT_UNMOUNT_FILESYSTEMS",
         "android.permission.NFC",
         "android.permission.PACKAGE_USAGE_STATS",
@@ -373,7 +379,14 @@ def extract_feature_dict(
     p_coarse_loc = 1.0 if "android.permission.ACCESS_COARSE_LOCATION" in perms else 0.0
     p_audio = 1.0 if "android.permission.RECORD_AUDIO" in perms else 0.0
     p_overlay = 1.0 if "android.permission.SYSTEM_ALERT_WINDOW" in perms else 0.0
-    p_install = 1.0 if "android.permission.REQUEST_INSTALL_PACKAGES" in perms else 0.0
+    p_install = (
+        1.0
+        if (
+            "android.permission.REQUEST_INSTALL_PACKAGES" in perms
+            or "android.permission.INSTALL_PACKAGES" in perms
+        )
+        else 0.0
+    )
     p_acc = 1.0 if "android.permission.BIND_ACCESSIBILITY_SERVICE" in perms else 0.0
     p_boot = 1.0 if "android.permission.RECEIVE_BOOT_COMPLETED" in perms else 0.0
     p_shortcut = 1.0 if "com.android.launcher.permission.INSTALL_SHORTCUT" in perms else 0.0
