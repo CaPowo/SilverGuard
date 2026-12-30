@@ -308,6 +308,29 @@ async def test_configs_fallback_switch_blacklist_hit_and_llm_pool_crud_failover(
     probe = await client.post(f"/api/v1/admin/llm-providers/{p2['id']}/test", headers=hdr_admin)
     assert probe.status_code == 200 and probe.json()["data"]["reachable"] is True
 
+    # POST /llm-providers/fetch-models (direct key + stored key fallback by provider_id)
+    seen_model_auth: list[str] = []
+
+    async def fake_get_models(url, api_key, timeout_seconds):
+        seen_model_auth.append(api_key)
+        return 200, {"data": [{"id": "deepseek-reasoner"}, {"id": "deepseek-chat"}]}
+
+    monkeypatch.setattr(llm_gateway, "_get_models_json", fake_get_models)
+    fm1 = await client.post(
+        "/api/v1/admin/llm-providers/fetch-models",
+        json={"base_url": "https://api.deepseek.com/v1", "api_key": "sk-direct-test", "provider_type": "openai_compatible"},
+        headers=hdr_admin,
+    )
+    assert fm1.status_code == 200
+    assert fm1.json()["data"]["models"] == ["deepseek-chat", "deepseek-reasoner"]
+    fm2 = await client.post(
+        "/api/v1/admin/llm-providers/fetch-models",
+        json={"base_url": "https://api.deepseek.com/v1", "api_key": "", "provider_id": p1["id"], "provider_type": "openai_compatible"},
+        headers=hdr_admin,
+    )
+    assert fm2.status_code == 200 and fm2.json()["data"]["count"] == 2
+    assert seen_model_auth == ["sk-direct-test", "sk-deepseek-secret-1111"]
+
     # 402 automatic failover
     call_trace.clear()
     scan_r = await client.post(

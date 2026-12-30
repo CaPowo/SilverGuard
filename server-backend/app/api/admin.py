@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.crypto import encrypt_secret
+from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.db import get_db
 from app.core.responses import ApiError, ok_response, paginate_dict
 from app.core.security import require_admin
@@ -26,6 +26,7 @@ from app.models.entities import (
 from app.schemas.admin import (
     CommunityCreateReq,
     DynamicConfigUpdateReq,
+    LlmFetchModelsReq,
     LlmProviderCreateReq,
     LlmProviderUpdateReq,
     ThreatVerdictReq,
@@ -33,7 +34,7 @@ from app.schemas.admin import (
 )
 from app.schemas.device import serialize_device, serialize_event
 from app.services.intelligence import build_admin_intelligence_overview
-from app.services.llm_gateway import serialize_llm_provider, test_provider_connectivity
+from app.services.llm_gateway import fetch_provider_models, serialize_llm_provider, test_provider_connectivity
 from app.services.policy_store import get_policy, update_policy_in_db
 
 router = APIRouter(prefix="/api/v1/admin", tags=["Global Admin · Intelligence, LLM Pool & Config"])
@@ -223,6 +224,26 @@ async def create_llm_provider(
     )
     await db.flush()
     return ok_response({"provider": serialize_llm_provider(provider)})
+
+
+@router.post("/llm-providers/fetch-models")
+async def fetch_llm_provider_models(
+    req: LlmFetchModelsReq,
+    _admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    api_key = req.api_key.strip()
+    if not api_key and req.provider_id is not None:
+        existing = await db.get(LlmProvider, req.provider_id)
+        if existing:
+            api_key = decrypt_secret(existing.api_key_encrypted)
+    res = await fetch_provider_models(
+        base_url=req.base_url,
+        api_key=api_key,
+        provider_type=req.provider_type,
+        timeout_seconds=req.timeout_seconds,
+    )
+    return ok_response(res)
 
 
 @router.patch("/llm-providers/{provider_id}")

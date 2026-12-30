@@ -197,6 +197,107 @@ async def call_llm_with_failover(
     return None
 
 
+async def _get_models_json(
+    url: str,
+    api_key: str,
+    timeout_seconds: int,
+) -> tuple[int, dict[str, Any] | list[Any] | str]:
+    """Low-level GET call to list available models (mockable in pytest)."""
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    async with httpx.AsyncClient(timeout=float(timeout_seconds)) as client:
+        resp = await client.get(url, headers=headers)
+        try:
+            body: dict[str, Any] | list[Any] | str = resp.json()
+        except Exception:
+            body = resp.text[:300]
+        return resp.status_code, body
+
+
+def _parse_model_ids(body: dict[str, Any] | list[Any] | str) -> list[str]:
+    """Extract sorted unique model IDs from OpenAI `/models`, Ollama `/api/tags`, or plain list responses."""
+    raw_items: list[Any] = []
+    if isinstance(body, dict):
+        if isinstance(body.get("data"), list):
+            raw_items = body["data"]
+        elif isinstance(body.get("models"), list):
+            raw_items = body["models"]
+    elif isinstance(body, list):
+        raw_items = body
+
+    seen: set[str] = set()
+    models: list[str] = []
+    for item in raw_items:
+        mid = ""
+        if isinstance(item, str):
+            mid = item.strip()
+        elif isinstance(item, dict):
+            mid = str(item.get("id") or item.get("name") or item.get("model") or "").strip()
+        if mid and mid not in seen:
+            seen.add(mid)
+            models.append(mid)
+    models.sort(key=lambda s: s.lower())
+    return models
+
+
+async def fetch_provider_models(
+    base_url: str,
+    api_key: str = "",
+    provider_type: str = "openai_compatible",
+    timeout_seconds: int = 15,
+) -> dict[str, Any]:
+    """Fetches available model IDs from an OpenAI-compatible `/models` or Ollama `/api/tags` endpoint."""
+    clean_base = base_url.strip().rstrip("/")
+    if clean_base.endswith("/chat/completions"):
+        clean_base = clean_base[: -len("/chat/completions")].rstrip("/")
+
+    candidate_urls: list[str] = [f"{clean_base}/models"]
+    if provider_type == "ollama":
+        ollama_root = clean_base[:-3].rstrip("/") if clean_base.endswith("/v1") else clean_base
+        candidate_urls.append(f"{ollama_root}/api/tags")
+
+    start = time.perf_counter()
+    last_error = "未能拉取到模型列表"
+    last_url = candidate_urls[0]
+
+    for url in candidate_urls:
+        last_url = url
+        try:
+            status_code, body = await _get_models_json(url, api_key.strip(), timeout_seconds)
+            latency_ms = round((time.perf_counter() - start) * 1000, 1)
+            if status_code == 200:
+                models = _parse_model_ids(body)
+                if models:
+                    return {
+                        "reachable": True,
+                        "models": models,
+                        "count": len(models),
+                        "latency_ms": latency_ms,
+                        "endpoint": url,
+                        "error": None,
+                    }
+                last_error = "接口连通成功，但未返回可用模型列表"
+            elif status_code in (401, 403):
+                last_error = f"鉴权失败 (HTTP {status_code})，请检查 API Key 是否正确"
+                break
+            else:
+                detail = str(body)[:180]
+                last_error = f"HTTP {status_code}: {detail}"
+        except Exception as exc:
+            last_error = f"请求失败: {str(exc)[:180]}"
+
+    latency_ms = round((time.perf_counter() - start) * 1000, 1)
+    return {
+        "reachable": False,
+        "models": [],
+        "count": 0,
+        "latency_ms": latency_ms,
+        "endpoint": last_url,
+        "error": last_error,
+    }
+
+
 async def test_provider_connectivity(provider: LlmProvider) -> dict[str, Any]:
     api_key = decrypt_secret(provider.api_key_encrypted)
     start = time.perf_counter()

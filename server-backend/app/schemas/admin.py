@@ -42,6 +42,14 @@ class LlmProviderUpdateReq(BaseModel):
     is_enabled: bool | None = None
 
 
+class LlmFetchModelsReq(BaseModel):
+    base_url: str = Field(..., min_length=8, max_length=255)
+    api_key: str = Field(default="", max_length=512)
+    provider_type: str = Field(default="openai_compatible", pattern="^(openai_compatible|ollama)$")
+    provider_id: int | None = None
+    timeout_seconds: int = Field(default=15, ge=3, le=60)
+
+
 class DynamicConfigUpdateReq(BaseModel):
     ml_threshold_low: int | None = Field(default=None, ge=5, le=80)
     ml_threshold_high: int | None = Field(default=None, ge=15, le=98)
