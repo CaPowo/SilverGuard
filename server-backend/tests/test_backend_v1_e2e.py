@@ -679,3 +679,96 @@ async def test_live_ws_reconnect_delivered_telemetry_and_rbac_isolation(client: 
     # Verify offline command status transitioned PENDING -> DELIVERED in DB!
     pend_after = (await client.get("/api/v1/elder/commands/pending", headers=dev_hdr)).json()["data"]["items"]
     assert len(pend_after) == 1 and pend_after[0]["status"] == "DELIVERED"
+
+
+@pytest.mark.asyncio
+async def test_hyperos_reconciliation_guardian_delete_and_miui_perm_ignore(client: AsyncClient) -> None:
+    """Verify HyperOS blank-pass safety, heartbeat audited_packages, guardian app deletion, and MIUI perm ignore."""
+    user_a = await _register_user(client, "hyperos_child_a", "女儿A")
+    user_b = await _register_user(client, "hyperos_child_b", "儿子B")
+    hdr_a = {"Authorization": f"Bearer {user_a['access_token']}"}
+    hdr_b = {"Authorization": f"Bearer {user_b['access_token']}"}
+
+    dev = await _register_elder(client, "elder-hyperos-001", "吴爷爷")
+    dev_id = dev["device"]["id"]
+    dev_hdr = {"X-Device-Id": dev_id, "X-Device-Token": dev["device_token"]}
+
+    code = (await client.post("/api/v1/elder/bind-code", json={}, headers=dev_hdr)).json()["data"]["bind_code"]
+    assert (await client.post("/api/v1/guardian/bindings", json={"bind_code": code, "relation_label": "红米手机"}, headers=hdr_a)).status_code == 200
+
+    # Upload 2 apps (simulating First-Open / Install single scans)
+    scan_res = await client.post(
+        "/api/v1/elder/apps/scan",
+        json={
+            "full_scan": False,
+            "apps": [
+                {
+                    "package_name": "com.example.rogue.bigfont",
+                    "app_name": "大字版助手",
+                    "version_name": "1.0",
+                    "installer_source": "官方应用商店 (com.xiaomi.market)",
+                    "is_sideloaded": False,
+                    "permissions": [
+                        "android.permission.SYSTEM_ALERT_WINDOW",
+                        "android.permission.REQUEST_INSTALL_PACKAGES",
+                        "android.permission.RECEIVE_BOOT_COMPLETED",
+                        "android.permission.PACKAGE_USAGE_STATS",
+                    ],
+                    "sensitive_behaviors": ["声明无障碍服务组件"],
+                },
+                {
+                    "package_name": "com.example.normal.notes",
+                    "app_name": "记事本",
+                    "version_name": "2.0",
+                    "installer_source": "官方应用商店 (com.xiaomi.market)",
+                    "is_sideloaded": False,
+                    "permissions": ["android.permission.INTERNET"],
+                    "sensitive_behaviors": [],
+                },
+            ],
+        },
+        headers=dev_hdr,
+    )
+    assert scan_res.status_code == 200
+    assert set(scan_res.json()["data"]["audited_packages"]) == {
+        "com.example.rogue.bigfont",
+        "com.example.normal.notes",
+    }
+
+    # Heartbeat must return audited_packages for HyperOS per-package reconciliation
+    hb = (await client.post("/api/v1/elder/heartbeat", json={"guard_enabled": True}, headers=dev_hdr)).json()["data"]
+    assert set(hb["audited_packages"]) == {"com.example.rogue.bigfont", "com.example.normal.notes"}
+
+    # Empty full_scan (HyperOS getInstalledPackages() blank-pass) must NOT wipe still-installed apps!
+    empty_scan = (
+        await client.post("/api/v1/elder/apps/scan", json={"full_scan": True, "apps": []}, headers=dev_hdr)
+    ).json()["data"]
+    assert empty_scan["removed_packages"] == []
+    assert set(empty_scan["audited_packages"]) == {"com.example.rogue.bigfont", "com.example.normal.notes"}
+
+    # Unbound user B cannot delete device apps (RBAC 403)
+    denied = await client.delete(f"/api/v1/guardian/devices/{dev_id}/apps/com.example.rogue.bigfont", headers=hdr_b)
+    assert denied.status_code == 403
+
+    # Bound user A can manually remove uninstalled app record
+    deleted = await client.delete(f"/api/v1/guardian/devices/{dev_id}/apps/com.example.rogue.bigfont", headers=hdr_a)
+    assert deleted.status_code == 200
+    assert deleted.json()["data"]["removed"] is True
+
+    ov = (await client.get(f"/api/v1/guardian/devices/{dev_id}/overview", headers=hdr_a)).json()["data"]
+    assert [a["package_name"] for a in ov["apps"]] == ["com.example.normal.notes"]
+
+    # Xiaomi HyperOS Permission Controller must never trigger false ILLEGAL_JUMP
+    miui_tel = (
+        await client.post(
+            "/api/v1/elder/telemetry/window",
+            json={
+                "package_name": "com.lbe.security.miui",
+                "app_name": "权限管理服务",
+                "visible_text": "允许应用访问位置信息吗？",
+                "jump_chain": "com.miui.home -> com.aliyun.tongyi -> com.lbe.security.miui",
+            },
+            headers=dev_hdr,
+        )
+    ).json()["data"]
+    assert miui_tel["directive"]["action"] == "NOOP"

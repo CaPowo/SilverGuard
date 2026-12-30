@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, status
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.db import get_db
@@ -458,3 +458,56 @@ async def mark_event_handled(
     event.handled_at = datetime.now(timezone.utc)
     await db.flush()
     return ok_response({"event": serialize_event(event)})
+
+
+@router.delete("/devices/{device_id}/apps/{package_name}")
+async def remove_device_app_audit(
+    device_id: uuid.UUID,
+    package_name: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Allow bound guardian (or admin) to clear an already-uninstalled app record manually."""
+    device = await verify_device_access(current_user, device_id, db, allow_admin=True)
+    pkg = package_name.strip()
+    existing = (
+        await db.execute(
+            select(AppAudit).where(AppAudit.device_id == device.id, AppAudit.package_name == pkg)
+        )
+    ).scalar_one_or_none()
+    removed = False
+    if existing:
+        await db.delete(existing)
+        removed = True
+
+    await db.execute(
+        update(SecurityEvent)
+        .where(
+            SecurityEvent.device_id == device.id,
+            SecurityEvent.package_name == pkg,
+            SecurityEvent.handled.is_(False),
+        )
+        .values(handled=True, handled_by=current_user.id, handled_at=datetime.now(timezone.utc))
+    )
+    await db.flush()
+    health_score = await recalculate_device_health_score(db, device.id)
+
+    await ws_manager.notify_device_guardians_and_admins(
+        db,
+        device.id,
+        {
+            "type": "SCAN_COMPLETED",
+            "device_id": str(device.id),
+            "health_score": health_score,
+            "removed_packages": [pkg] if removed else [],
+        },
+    )
+    await ws_manager.send_to_device(
+        str(device.id),
+        {
+            "type": "APP_REMOVED",
+            "package_name": pkg,
+            "health_score": health_score,
+        },
+    )
+    return ok_response({"removed": removed, "package_name": pkg, "health_score": health_score})

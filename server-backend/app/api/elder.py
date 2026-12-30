@@ -157,6 +157,15 @@ async def device_heartbeat(
     device.last_seen_at = datetime.now(timezone.utc)
     await db.flush()
 
+    audited_packages = list(
+        (
+            await db.execute(
+                select(AppAudit.package_name).where(AppAudit.device_id == device.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
     blocked_packages = list(
         (
             await db.execute(
@@ -194,6 +203,7 @@ async def device_heartbeat(
             "online": True,
             "guard_enabled": bool(device.guard_enabled),
             "health_score": int(device.health_score),
+            "audited_packages": audited_packages,
             "blocked_packages": blocked_packages,
             "trusted_packages": trusted_packages,
             "bound_guardian_count": len(bound_names),
@@ -308,9 +318,11 @@ async def upload_device_app_scan(
             high_risk_audits.append(audit_obj)
             await aggregate_threat_intelligence_from_audit(db, audit_obj)
 
-    # Prune uninstalled apps from device audit list during full scans (explicit full_scan=True or >=5-app full sweep)
+    # Prune uninstalled apps during full scans, but NEVER wipe all audits on an empty [] payload
+    # (OEM ROMs like Xiaomi HyperOS blank-pass getInstalledPackages() to [] when app-list permission is denied;
+    # per-package reconciliation via DELETE /elder/apps/{pkg} handles uninstalls safely on those ROMs).
     removed_packages: list[str] = []
-    if req.full_scan or len(req.apps) >= 5:
+    if (req.full_scan and len(req.apps) > 0) or len(req.apps) >= 5:
         submitted_pkgs = {a.package_name for a in req.apps}
         existing_pkgs = list(
             (await db.execute(select(AppAudit.package_name).where(AppAudit.device_id == device.id))).scalars().all()
@@ -338,6 +350,9 @@ async def upload_device_app_scan(
     health_score = await recalculate_device_health_score(db, device.id)
     saved_audits.sort(key=lambda a: a.risk_score, reverse=True)
     cost_metrics = compute_cost_metrics(saved_audits)
+    all_audited_packages = list(
+        (await db.execute(select(AppAudit.package_name).where(AppAudit.device_id == device.id))).scalars().all()
+    )
     all_blocked_packages = list(
         (
             await db.execute(
@@ -371,6 +386,7 @@ async def upload_device_app_scan(
             "high_risk_count": len(high_risk_audits),
             "auto_blocked_packages": auto_blocked_packages,
             "blocked_packages": all_blocked_packages,
+            "audited_packages": all_audited_packages,
             "removed_packages": removed_packages,
             "cost_metrics": cost_metrics,
             "apps": [serialize_audit(a) for a in saved_audits],
