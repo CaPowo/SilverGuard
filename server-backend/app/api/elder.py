@@ -168,6 +168,18 @@ async def device_heartbeat(
         .scalars()
         .all()
     )
+    trusted_packages = list(
+        (
+            await db.execute(
+                select(AppAudit.package_name).where(
+                    AppAudit.device_id == device.id,
+                    AppAudit.control_status == "TRUSTED",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
 
     if state_changed:
         await ws_manager.notify_device_guardians_and_admins(
@@ -182,6 +194,7 @@ async def device_heartbeat(
             "guard_enabled": bool(device.guard_enabled),
             "health_score": int(device.health_score),
             "blocked_packages": blocked_packages,
+            "trusted_packages": trusted_packages,
             "bound_guardian_count": len(bound_names),
             "bound_guardians": bound_names,
             "primary_guardian_name": primary_name,

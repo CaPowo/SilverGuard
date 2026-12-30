@@ -267,20 +267,20 @@ async def evaluate_window_telemetry(
     culprit_pkg = pkg
     culprit_name = display_name
 
-    # ---- Rule 1: Device-Specific Blocked App Check (Highest Priority, 0-Token) ----
-    blocked_audit = (
+    # ---- Rule 1: Device-Specific Blocked / Trusted App Check (Highest Priority, 0-Token) ----
+    device_audit = (
         await db.execute(
             select(AppAudit).where(
                 AppAudit.device_id == device.id,
                 AppAudit.package_name == pkg,
-                AppAudit.control_status == "BLOCKED",
             )
         )
     ).scalar_one_or_none()
-    if blocked_audit:
+    is_device_trusted = bool(device_audit and device_audit.control_status == "TRUSTED")
+    if device_audit and device_audit.control_status == "BLOCKED":
         detected_type = "BLOCKED_LAUNCH"
         action = "FORCE_HOME_AND_WARN"
-        culprit_name = blocked_audit.app_name or display_name
+        culprit_name = device_audit.app_name or display_name
 
     # ---- Rule 1.5: Smart Tiered Pre-Install Interception Gate (0-Token) ----
     is_installer_pkg = any(pkg.lower().startswith(p) for p in INSTALLER_PACKAGES) or "packageinstaller" in pkg.lower()
@@ -391,7 +391,7 @@ async def evaluate_window_telemetry(
             culprit_name = prev_source.get("app_name") or culprit_pkg
 
     # ---- Rule 3: Rogue Ad / Scam Inducement Popup Detection ----
-    if not detected_type and not _is_trusted_or_system(pkg):
+    if not detected_type and not is_device_trusted and not _is_trusted_or_system(pkg):
         popup_kws = policy.get("popup_keywords", [])
         hits = [kw for kw in popup_kws if kw in text]
         if len(hits) >= 2:
@@ -399,14 +399,26 @@ async def evaluate_window_telemetry(
             action = "SHOW_WARNING_OVERLAY"
 
     # ---- Rule 4: Illegal Cross-App / Download Jump Detection ----
-    if not detected_type:
+    if not detected_type and not is_device_trusted:
+        trusted_device_pkgs = set(
+            (
+                await db.execute(
+                    select(AppAudit.package_name).where(
+                        AppAudit.device_id == device.id,
+                        AppAudit.control_status == "TRUSTED",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
         # 4a) Explicit download/installer landing activity or browser redirected from non-trusted app
         is_download_target = any(h in cls_l or h in pkg.lower() for h in BROWSER_OR_INSTALLER_HINTS)
         has_download_cue = any(w in text for w in ("下载", "安装包", "未知来源", ".apk", "领鸡蛋", "领红包", "免费领"))
         if is_download_target and (has_download_cue or not _is_trusted_or_system(pkg)):
             prev_3rd = None
             for h in reversed(history):
-                if not _is_trusted_or_system(h["package_name"]):
+                if not _is_trusted_or_system(h["package_name"]) and h["package_name"] not in trusted_device_pkgs:
                     prev_3rd = h
                     break
             if prev_3rd:
@@ -422,6 +434,7 @@ async def evaluate_window_telemetry(
                 if now - float(h.get("ts", 0)) <= 4.0
                 and not any(h["package_name"].lower().startswith(x) for x in LAUNCHER_OR_SYSTEM_IGNORE)
                 and not any(h["package_name"].lower().startswith(x) for x in OFFICIAL_APP_STORE_PREFIXES)
+                and h["package_name"] not in trusted_device_pkgs
             ]
             distinct_pkgs = list(dict.fromkeys(h["package_name"] for h in recent_4s))
             has_risky_landing = any(

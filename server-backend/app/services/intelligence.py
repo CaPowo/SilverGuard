@@ -53,7 +53,10 @@ async def recalculate_device_health_score(db: AsyncSession, device_id: uuid.UUID
         elif app.risk_level == "MEDIUM":
             score -= 7
 
+    trusted_pkgs = {a.package_name for a in audits if a.control_status == "TRUSTED"}
     for ev in events:
+        if ev.handled or ev.package_name in trusted_pkgs:
+            continue
         if ev.risk_level == "CRITICAL":
             score -= 6
         elif ev.risk_level == "HIGH":

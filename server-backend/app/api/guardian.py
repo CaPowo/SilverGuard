@@ -402,6 +402,20 @@ async def dispatch_remote_command(
                 sample_weight=0.70,
                 is_verified=False,
             )
+        if new_status == "TRUSTED":
+            past_evs = (
+                await db.execute(
+                    select(SecurityEvent).where(
+                        SecurityEvent.device_id == device.id,
+                        SecurityEvent.package_name == req.target_package,
+                        SecurityEvent.handled.is_(False),
+                    )
+                )
+            ).scalars().all()
+            for ev in past_evs:
+                ev.handled = True
+                ev.handled_by = current_user.id
+                ev.handled_at = datetime.now(timezone.utc)
         await recalculate_device_health_score(db, device.id)
 
     cmd = RemoteCommand(
@@ -417,7 +431,10 @@ async def dispatch_remote_command(
     await db.flush()
 
     cmd_dict = serialize_command(cmd)
-    delivered = await ws_manager.send_to_device(str(device.id), {"type": "REMOTE_COMMAND", "command": cmd_dict})
+    delivered = await ws_manager.send_to_device(
+        str(device.id),
+        {"type": "REMOTE_COMMAND", "command": cmd_dict, "health_score": int(device.health_score)},
+    )
     if delivered > 0:
         cmd.status = "DELIVERED"
         await db.flush()
