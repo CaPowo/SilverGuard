@@ -662,6 +662,16 @@ class SilverGuardAccessibilityService : AccessibilityService() {
             }
             startActivity(intent)
         } catch (_: Exception) {
+            try {
+                val fallback = Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$pkg")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(fallback)
+            } catch (_: Exception) {
+            }
         }
     }
 

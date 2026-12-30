@@ -87,6 +87,13 @@ object RuntimeBus {
         _elderApps.value = merged.sortedByDescending { it.riskScore }
     }
 
+    fun removeElderApp(packageName: String) {
+        val clean = packageName.trim()
+        if (clean.isBlank()) return
+        _elderApps.value = _elderApps.value.filterNot { it.packageName == clean }
+        _blockedPackages.value = _blockedPackages.value - clean
+    }
+
     fun updateElderHealthScore(score: Int) {
         _elderHealthScore.value = score
     }

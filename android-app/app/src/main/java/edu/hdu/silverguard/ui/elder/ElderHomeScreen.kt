@@ -674,9 +674,21 @@ fun ElderHomeScreen(
                         },
                         onUninstall = {
                             try {
-                                val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:${app.packageName}"))
+                                val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:${app.packageName}")).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
                                 context.startActivity(intent)
                             } catch (_: Exception) {
+                                try {
+                                    val fallback = Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:${app.packageName}")
+                                    ).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(fallback)
+                                } catch (_: Exception) {
+                                }
                             }
                         }
                     )

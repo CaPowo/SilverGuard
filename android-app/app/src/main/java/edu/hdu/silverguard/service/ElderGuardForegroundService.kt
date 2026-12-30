@@ -47,14 +47,30 @@ class ElderGuardForegroundService : Service() {
     private val packageInstallReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val action = intent?.action ?: return
-            if (action != Intent.ACTION_PACKAGE_ADDED && action != Intent.ACTION_PACKAGE_REPLACED) return
-            // Skip intermediate PACKAGE_ADDED emitted during an in-place update (PACKAGE_REPLACED follows)
-            if (action == Intent.ACTION_PACKAGE_ADDED && intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) {
-                return
-            }
             val pkg = intent.data?.schemeSpecificPart?.trim().orEmpty()
             if (pkg.isBlank() || pkg == packageName) return
-            scope.launch { inspectNewlyInstalledPackage(pkg) }
+            val replacing = intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+            when (action) {
+                Intent.ACTION_PACKAGE_ADDED -> {
+                    if (!replacing) scope.launch { inspectNewlyInstalledPackage(pkg) }
+                }
+                Intent.ACTION_PACKAGE_REPLACED -> {
+                    scope.launch { inspectNewlyInstalledPackage(pkg) }
+                }
+                Intent.ACTION_PACKAGE_REMOVED -> {
+                    if (!replacing) {
+                        val prefs = SilverGuardApp.instance.prefs
+                        prefs.blockedPackages = prefs.blockedPackages - pkg
+                        RuntimeBus.removeElderApp(pkg)
+                        RuntimeBus.addElderRecord(
+                            title = "已卸载风险软件",
+                            message = "该软件已从手机中彻底删除，请放心使用。",
+                            riskLevel = "SAFE"
+                        )
+                        SpeechHelper.speak(applicationContext, "太好了，软件已经成功卸载，手机更安全了。")
+                    }
+                }
+            }
         }
     }
 
@@ -92,6 +108,7 @@ class ElderGuardForegroundService : Service() {
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_PACKAGE_ADDED)
                 addAction(Intent.ACTION_PACKAGE_REPLACED)
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
                 addDataScheme("package")
             }
             ContextCompat.registerReceiver(
