@@ -80,7 +80,9 @@ data class AppScanItemReq(
     @SerializedName("is_sideloaded") val isSideloaded: Boolean,
     val permissions: List<String>,
     @SerializedName("sensitive_behaviors") val sensitiveBehaviors: List<String>,
-    @SerializedName("blacklist_hit") val blacklistHit: Boolean = false
+    @SerializedName("blacklist_hit") val blacklistHit: Boolean = false,
+    @SerializedName("signing_cert_sha256") val signingCertSha256: String = "",
+    @SerializedName("is_system_app") val isSystemApp: Boolean = false
 )
 
 data class AppAuditDto(

@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import edu.hdu.silverguard.data.model.AppScanItemReq
+import java.security.MessageDigest
 
 /**
  * Pure Thin-Client Static App Sensor.
@@ -29,10 +30,20 @@ object AppScanner {
         "com.wandoujia.phoenix2"
     )
 
+    private fun packageQueryFlags(): Int {
+        val base = PackageManager.GET_PERMISSIONS or PackageManager.GET_RECEIVERS or PackageManager.GET_SERVICES
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            base or PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            base or PackageManager.GET_SIGNATURES
+        }
+    }
+
     fun scanInstalledThirdPartyApps(context: Context): List<AppScanItemReq> {
         val pm = context.packageManager
         val selfPkg = context.packageName
-        val flags = PackageManager.GET_PERMISSIONS or PackageManager.GET_RECEIVERS or PackageManager.GET_SERVICES
+        val flags = packageQueryFlags()
 
         val packages: List<PackageInfo> = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -60,7 +71,7 @@ object AppScanner {
         val selfPkg = context.packageName
         if (packageName.isBlank() || packageName == selfPkg) return null
         val pm = context.packageManager
-        val flags = PackageManager.GET_PERMISSIONS or PackageManager.GET_RECEIVERS or PackageManager.GET_SERVICES
+        val flags = packageQueryFlags()
         val pkgInfo = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
@@ -84,9 +95,21 @@ object AppScanner {
         if (pkgName == selfPkg) return null
 
         val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-        // Exclude preinstalled ROM / Google / OEM system apps (e.g. Play Store, Google Maps,
-        // Chrome, Gboard, SystemUI updates) so scans focus cleanly on user-installed apps.
-        if (isSystem) return null
+        if (isSystem) {
+            // Keep launchable third-party preinstalled bloatware (common on budget elder phones)
+            // while skipping headless background OS daemons & OS platform-key core components.
+            val hasLauncherIcon = pm.getLaunchIntentForPackage(pkgName) != null
+            if (!hasLauncherIcon) return null
+            val isPlatformSigned = try {
+                @Suppress("DEPRECATION")
+                pm.checkSignatures("android", pkgName) == PackageManager.SIGNATURE_MATCH
+            } catch (_: Exception) {
+                false
+            }
+            if (isPlatformSigned) return null
+        }
+
+        val certSha256 = extractSigningCertSha256(pkgInfo)
 
         val appName = try {
             pm.getApplicationLabel(appInfo)?.toString()?.trim().orEmpty().ifBlank { pkgName }
@@ -97,8 +120,9 @@ object AppScanner {
         val perms = pkgInfo.requestedPermissions?.filter { !it.isNullOrBlank() }?.distinct().orEmpty()
 
         val installerPkg = resolveInstallerPackage(pm, pkgName)
-        val isSideloaded = installerPkg.isNullOrBlank() || installerPkg !in OFFICIAL_INSTALLERS
+        val isSideloaded = !isSystem && (installerPkg.isNullOrBlank() || installerPkg !in OFFICIAL_INSTALLERS)
         val installerSource = when {
+            isSystem -> "系统分区预装"
             installerPkg.isNullOrBlank() -> "未知来源侧载"
             installerPkg in OFFICIAL_INSTALLERS -> "官方应用商店 ($installerPkg)"
             else -> "第三方渠道侧载 ($installerPkg)"
@@ -123,8 +147,28 @@ object AppScanner {
             isSideloaded = isSideloaded,
             permissions = perms,
             sensitiveBehaviors = rawBehaviors,
-            blacklistHit = false
+            blacklistHit = false,
+            signingCertSha256 = certSha256,
+            isSystemApp = isSystem
         )
+    }
+
+    private fun extractSigningCertSha256(pkgInfo: PackageInfo): String {
+        return try {
+            val rawBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val si = pkgInfo.signingInfo
+                val sigs = if (si == null) null else if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+                sigs?.firstOrNull()?.toByteArray()
+            } else {
+                @Suppress("DEPRECATION")
+                pkgInfo.signatures?.firstOrNull()?.toByteArray()
+            }
+            if (rawBytes == null) return ""
+            val digest = MessageDigest.getInstance("SHA-256").digest(rawBytes)
+            digest.joinToString("") { "%02x".format(it) }
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun resolveInstallerPackage(pm: PackageManager, packageName: String): String? {
