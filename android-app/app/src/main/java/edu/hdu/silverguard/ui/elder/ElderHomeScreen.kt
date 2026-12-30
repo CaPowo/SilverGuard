@@ -1,13 +1,16 @@
 package edu.hdu.silverguard.ui.elder
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -16,16 +19,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import edu.hdu.silverguard.R
 import edu.hdu.silverguard.SilverGuardApp
 import edu.hdu.silverguard.data.RuntimeBus
 import edu.hdu.silverguard.data.model.AppAuditDto
 import edu.hdu.silverguard.service.AppScanner
+import edu.hdu.silverguard.service.AvatarHelper
 import edu.hdu.silverguard.service.ElderGuardForegroundService
 import edu.hdu.silverguard.service.SpeechHelper
 import edu.hdu.silverguard.ui.components.ServerConfigDialog
@@ -50,10 +58,17 @@ fun ElderHomeScreen(
     val accActive by RuntimeBus.accessibilityActive.collectAsState()
     val healthScore by RuntimeBus.elderHealthScore.collectAsState()
     val boundGuardians by RuntimeBus.boundGuardians.collectAsState()
+    val primaryGuardianName by RuntimeBus.primaryGuardianName.collectAsState()
+    val primaryGuardianAvatar by RuntimeBus.primaryGuardianAvatar.collectAsState()
     val scannedApps by RuntimeBus.elderApps.collectAsState()
     val guardRecords by RuntimeBus.elderRecords.collectAsState()
     val familyNotice by RuntimeBus.activeFamilyNotice.collectAsState()
     val isBound = boundGuardians.isNotEmpty()
+    val guardianDisplayName = primaryGuardianName.ifBlank { boundGuardians.firstOrNull().orEmpty().ifBlank { "家人" } }
+    val guardianAvatarBitmap = remember(primaryGuardianAvatar, guardianDisplayName) {
+        AvatarHelper.decodeCircularBitmap(primaryGuardianAvatar, 128)
+            ?: AvatarHelper.createFallbackPortraitBitmap(guardianDisplayName, 128)
+    }
 
     var registering by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
@@ -88,8 +103,14 @@ fun ElderHomeScreen(
             val names = res.boundGuardians.ifEmpty {
                 if (res.boundGuardianCount > 0) listOf("家人") else emptyList()
             }
+            val pName = res.primaryGuardianName.ifBlank { names.firstOrNull().orEmpty() }
             prefs.boundGuardians = names
+            prefs.primaryGuardianName = pName
+            prefs.primaryGuardianAvatar = res.primaryGuardianAvatar
+            prefs.overlayAutoActionSeconds = res.overlayAutoActionSeconds
             RuntimeBus.updateBoundGuardians(names)
+            RuntimeBus.updatePrimaryGuardian(pName, res.primaryGuardianAvatar)
+            RuntimeBus.updateOverlayAutoActionSeconds(res.overlayAutoActionSeconds)
             ElderGuardForegroundService.start(context)
             true
         } catch (e: Exception) {
@@ -117,7 +138,9 @@ fun ElderHomeScreen(
                 } else {
                     val res = api.uploadAppScan(apps)
                     RuntimeBus.updateElderScan(res.healthScore, res.apps)
-                    val blockedFromScan = res.apps.filter { it.controlStatus == "BLOCKED" }.map { it.packageName }
+                    val blockedFromScan = (res.blockedPackages + res.autoBlockedPackages +
+                        res.apps.filter { it.controlStatus == "BLOCKED" }.map { it.packageName })
+                        .map { it.trim() }.filter { it.isNotBlank() }.toSet()
                     if (blockedFromScan.isNotEmpty()) {
                         val merged = prefs.blockedPackages + blockedFromScan
                         prefs.blockedPackages = merged
@@ -179,8 +202,14 @@ fun ElderHomeScreen(
                 val names = hb.boundGuardians.ifEmpty {
                     if (hb.boundGuardianCount > 0) listOf("家人") else emptyList()
                 }
+                val pName = hb.primaryGuardianName.ifBlank { names.firstOrNull().orEmpty() }
                 prefs.boundGuardians = names
+                prefs.primaryGuardianName = pName
+                prefs.primaryGuardianAvatar = hb.primaryGuardianAvatar
+                prefs.overlayAutoActionSeconds = hb.overlayAutoActionSeconds
                 RuntimeBus.updateBoundGuardians(names)
+                RuntimeBus.updatePrimaryGuardian(pName, hb.primaryGuardianAvatar)
+                RuntimeBus.updateOverlayAutoActionSeconds(hb.overlayAutoActionSeconds)
                 val blockedSet = hb.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
                 prefs.blockedPackages = blockedSet
                 RuntimeBus.updateBlockedPackages(blockedSet)
@@ -245,10 +274,14 @@ fun ElderHomeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (isBound) {
+                        Image(
+                            bitmap = guardianAvatarBitmap.asImageBitmap(),
+                            contentDescription = "守护家人头像",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(30.dp).clip(CircleShape)
+                        )
                         StatusPill(
-                            text = "已由 ${boundGuardians.first()} 等家人守护".let {
-                                if (boundGuardians.size == 1) "已由 ${boundGuardians.first()} 守护" else it
-                            },
+                            text = if (boundGuardians.size == 1) "已由 $guardianDisplayName 守护" else "已由 $guardianDisplayName 等家人守护",
                             textColor = SgColors.PineDark,
                             bgColor = SgColors.PineSoft,
                             dotColor = SgColors.Pine,
@@ -283,19 +316,37 @@ fun ElderHomeScreen(
             }
         }
 
-        // In-App Family Voice Notice (fallback if Accessibility overlay wasn't active)
+        // In-App Family Voice Notice (with child's face photo + speaker icon)
         if (!familyNotice.isNullOrBlank()) {
             WarmCard(
                 containerColor = SgColors.PineSoft,
                 borderColor = SgColors.Pine
             ) {
-                Text(
-                    text = "家人发来语音提醒",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = SgColors.PineDark
-                )
-                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Image(
+                        bitmap = guardianAvatarBitmap.asImageBitmap(),
+                        contentDescription = "家人头像",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(54.dp).clip(CircleShape)
+                    )
+                    Column {
+                        Text(
+                            text = "$guardianDisplayName 发来语音提醒",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SgColors.PineDark
+                        )
+                        Text(
+                            text = "点下方绿色喇叭按钮可再听一遍",
+                            fontSize = 13.sp,
+                            color = SgColors.InkSecondary
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = familyNotice!!,
                     fontSize = 21.sp,
@@ -306,14 +357,21 @@ fun ElderHomeScreen(
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
-                        modifier = Modifier.weight(1f).height(50.dp),
+                        modifier = Modifier.weight(1f).height(52.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = SgColors.Pine),
-                        onClick = { SpeechHelper.speak(context, familyNotice!!, force = true) }
+                        onClick = { SpeechHelper.speak(context, "${guardianDisplayName}提醒您：${familyNotice!!}", force = true) }
                     ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_volume_speaker),
+                            contentDescription = "语音播报",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text("再听一遍", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
-                        modifier = Modifier.weight(1f).height(50.dp),
+                        modifier = Modifier.weight(1f).height(52.dp),
                         onClick = {
                             SpeechHelper.stop()
                             RuntimeBus.showFamilyNotice(null)
@@ -393,7 +451,47 @@ fun ElderHomeScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Illiterate-friendly 1-tap Voice Readout Bar with Crisp Speaker Icon
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        val summarySpeech = when {
+                            highRiskCount > 0 -> "${guardianDisplayName}提醒您：手机目前发现 $highRiskCount 个风险软件，请不要乱点陌生弹窗，已经告诉家人了。"
+                            healthScore < 80 -> "手机安全分 $healthScore 分，请点下面绿色大按钮做一次体检。"
+                            !accActive -> "手机实时防护还没打开，请点橙色按钮开启守护。"
+                            else -> "您的手机目前很安全，${guardianDisplayName}正在守护您，请放心使用。"
+                        }
+                        SpeechHelper.speak(context, summarySpeech, force = true)
+                    },
+                shape = RoundedCornerShape(14.dp),
+                color = SgColors.SurfaceSoft,
+                border = BorderStroke(1.dp, SgColors.Pine.copy(alpha = 0.25f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_volume_speaker),
+                        contentDescription = "语音播报",
+                        tint = SgColors.PineDark,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "点我语音播报当前手机安全状态",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = SgColors.PineDark
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Accessibility Guard Status Banner + 1-Tap Go To Settings
             if (!accActive) {
@@ -573,6 +671,13 @@ fun ElderHomeScreen(
                         app = app,
                         onSpeak = {
                             SpeechHelper.speak(context, buildElderFriendlyAdvice(app), force = true)
+                        },
+                        onUninstall = {
+                            try {
+                                val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:${app.packageName}"))
+                                context.startActivity(intent)
+                            } catch (_: Exception) {
+                            }
                         }
                     )
                 }
@@ -835,7 +940,8 @@ private fun buildElderFriendlyAdvice(app: AppAuditDto): String {
 @Composable
 private fun ElderAppAuditCard(
     app: AppAuditDto,
-    onSpeak: () -> Unit
+    onSpeak: () -> Unit,
+    onUninstall: () -> Unit
 ) {
     val isHighRisk = app.controlStatus == "BLOCKED" || app.riskLevel in setOf("CRITICAL", "HIGH")
     val plainAdvice = buildElderFriendlyAdvice(app)
@@ -856,7 +962,7 @@ private fun ElderAppAuditCard(
                 modifier = Modifier.weight(1f)
             )
             val badgeText = when {
-                app.controlStatus == "BLOCKED" -> "已禁止打开"
+                app.controlStatus == "BLOCKED" -> "已锁死打不开"
                 app.riskLevel in setOf("CRITICAL", "HIGH") -> "有风险 · 别点"
                 else -> "多留心"
             }
@@ -878,13 +984,35 @@ private fun ElderAppAuditCard(
         )
 
         Spacer(modifier = Modifier.height(14.dp))
-        OutlinedButton(
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-            shape = RoundedCornerShape(14.dp),
-            border = BorderStroke(1.2.dp, SgColors.Pine),
-            onClick = onSpeak
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("语音读给我听", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = SgColors.PineDark)
+            OutlinedButton(
+                modifier = Modifier.weight(1f).height(52.dp),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.2.dp, SgColors.Pine),
+                onClick = onSpeak
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_volume_speaker),
+                    contentDescription = "语音读给我听",
+                    tint = SgColors.PineDark,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("语音读给我听", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = SgColors.PineDark)
+            }
+            if (isHighRisk) {
+                Button(
+                    modifier = Modifier.height(52.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SgColors.Danger),
+                    onClick = onUninstall
+                ) {
+                    Text("卸载", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }
         }
     }
 }

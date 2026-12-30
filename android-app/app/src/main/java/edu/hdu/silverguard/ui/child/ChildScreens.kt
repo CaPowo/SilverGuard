@@ -1,6 +1,9 @@
 package edu.hdu.silverguard.ui.child
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -16,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -28,10 +33,13 @@ import edu.hdu.silverguard.data.model.AppAuditDto
 import edu.hdu.silverguard.data.model.DeviceOverviewData
 import edu.hdu.silverguard.data.model.GuardianDeviceSummaryDto
 import edu.hdu.silverguard.data.model.SecurityEventDto
+import edu.hdu.silverguard.service.AvatarHelper
 import edu.hdu.silverguard.service.ChildAlertForegroundService
 import edu.hdu.silverguard.ui.components.*
 import edu.hdu.silverguard.ui.theme.SgColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun ChildAuthScreen(
@@ -274,6 +282,38 @@ fun ChildHomeScreen(
     var showServerDialog by remember { mutableStateOf(false) }
     var selectedAppDetail by remember { mutableStateOf<AppAuditDto?>(null) }
     var onlyRiskApps by remember { mutableStateOf(false) }
+    var myAvatarData by remember { mutableStateOf(prefs.childAvatarData) }
+    var uploadingAvatar by remember { mutableStateOf(false) }
+
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                uploadingAvatar = true
+                errorMsg = null
+                try {
+                    val encoded = withContext(Dispatchers.IO) {
+                        AvatarHelper.encodeUriToAvatarDataUri(context, uri)
+                    }
+                    if (encoded.isNullOrBlank()) {
+                        errorMsg = "无法读取所选照片，请换一张图片"
+                    } else {
+                        val updated = api.updateMyAvatar(encoded)
+                        myAvatarData = updated.user.avatarData
+                        prefs.childAvatarData = myAvatarData
+                        actionFeedback = "亲情头像已同步至长辈端，弹窗拦截将显示您的照片"
+                    }
+                } catch (e: Exception) {
+                    errorMsg = e.message ?: "上传头像失败"
+                } finally {
+                    uploadingAvatar = false
+                }
+            }
+        }
+    }
+    val myAvatarBitmap = remember(myAvatarData, prefs.displayName) {
+        AvatarHelper.decodeCircularBitmap(myAvatarData, 96)
+            ?: AvatarHelper.createFallbackPortraitBitmap(prefs.displayName.ifBlank { prefs.username }, 96)
+    }
 
     suspend fun loadOverview(deviceId: String) {
         try {
@@ -311,6 +351,12 @@ fun ChildHomeScreen(
     LaunchedEffect(Unit) {
         ChildAlertForegroundService.start(context)
         loadAll()
+        try {
+            val me = api.getMe()
+            myAvatarData = me.user.avatarData
+            prefs.childAvatarData = me.user.avatarData
+        } catch (_: Exception) {
+        }
     }
 
     // Live WebSocket auto-refresh whenever bound elder triggers event / finishes scan / changes online state
@@ -375,29 +421,47 @@ fun ChildHomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text(
-                        text = "家庭守护台",
-                        fontSize = 23.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SgColors.InkPrimary
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = !uploadingAvatar) { avatarPicker.launch("image/*") }
                     ) {
+                        Image(
+                            bitmap = myAvatarBitmap.asImageBitmap(),
+                            contentDescription = "点击更换亲情头像",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Column {
                         Text(
-                            text = prefs.displayName.ifBlank { prefs.username },
-                            fontSize = 13.sp,
-                            color = SgColors.InkSecondary
+                            text = "家庭守护台",
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = SgColors.InkPrimary
                         )
-                        StatusPill(
-                            text = if (wsConnected) "实时提醒在线" else "重连中",
-                            textColor = if (wsConnected) SgColors.Pine else SgColors.Amber,
-                            bgColor = if (wsConnected) SgColors.PineSoft else SgColors.AmberSoft,
-                            dotColor = if (wsConnected) SgColors.Pine else SgColors.Amber,
-                            fontSize = 11.sp
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (uploadingAvatar) "正在同步头像…" else "${prefs.displayName.ifBlank { prefs.username }} · 点头像可换照",
+                                fontSize = 12.sp,
+                                color = SgColors.InkSecondary
+                            )
+                            StatusPill(
+                                text = if (wsConnected) "在线" else "重连中",
+                                textColor = if (wsConnected) SgColors.Pine else SgColors.Amber,
+                                bgColor = if (wsConnected) SgColors.PineSoft else SgColors.AmberSoft,
+                                dotColor = if (wsConnected) SgColors.Pine else SgColors.Amber,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

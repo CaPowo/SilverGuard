@@ -96,6 +96,7 @@ fun formatEventTypePlain(eventType: String): String = when (eventType.uppercase(
     "ILLEGAL_JUMP" -> "异常跳转拦截"
     "SETTINGS_HIJACK" -> "诱导修改系统设置"
     "BLOCKED_LAUNCH" -> "已拉黑应用拦截"
+    "INSTALL_BLOCKED" -> "已阻止安装高危软件"
     else -> "安全防护拦截"
 }
 

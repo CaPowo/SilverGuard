@@ -23,9 +23,14 @@ data class UserDto(
     val username: String = "",
     val phone: String? = null,
     @SerializedName("display_name") val displayName: String = "",
+    @SerializedName("avatar_data") val avatarData: String = "",
     val role: String = "USER",
     @SerializedName("community_id") val communityId: Int? = null,
     @SerializedName("is_active") val isActive: Boolean = true
+)
+
+data class UserWrapperData(
+    val user: UserDto = UserDto()
 )
 
 data class AuthData(
@@ -54,7 +59,10 @@ data class RegisterDeviceData(
     val device: ElderDeviceDto = ElderDeviceDto(),
     @SerializedName("device_token") val deviceToken: String = "",
     @SerializedName("bound_guardian_count") val boundGuardianCount: Int = 0,
-    @SerializedName("bound_guardians") val boundGuardians: List<String> = emptyList()
+    @SerializedName("bound_guardians") val boundGuardians: List<String> = emptyList(),
+    @SerializedName("primary_guardian_name") val primaryGuardianName: String = "",
+    @SerializedName("primary_guardian_avatar") val primaryGuardianAvatar: String = "",
+    @SerializedName("overlay_auto_action_seconds") val overlayAutoActionSeconds: Int = 10
 )
 
 data class BindCodeData(
@@ -69,7 +77,10 @@ data class HeartbeatData(
     @SerializedName("health_score") val healthScore: Int = 100,
     @SerializedName("blocked_packages") val blockedPackages: List<String> = emptyList(),
     @SerializedName("bound_guardian_count") val boundGuardianCount: Int = 0,
-    @SerializedName("bound_guardians") val boundGuardians: List<String> = emptyList()
+    @SerializedName("bound_guardians") val boundGuardians: List<String> = emptyList(),
+    @SerializedName("primary_guardian_name") val primaryGuardianName: String = "",
+    @SerializedName("primary_guardian_avatar") val primaryGuardianAvatar: String = "",
+    @SerializedName("overlay_auto_action_seconds") val overlayAutoActionSeconds: Int = 10
 )
 
 data class AppScanItemReq(
@@ -109,6 +120,8 @@ data class AppAuditDto(
 data class AppScanData(
     @SerializedName("health_score") val healthScore: Int = 100,
     @SerializedName("high_risk_count") val highRiskCount: Int = 0,
+    @SerializedName("auto_blocked_packages") val autoBlockedPackages: List<String> = emptyList(),
+    @SerializedName("blocked_packages") val blockedPackages: List<String> = emptyList(),
     val apps: List<AppAuditDto> = emptyList()
 )
 
@@ -126,6 +139,8 @@ data class DirectiveDto(
     val title: String = "",
     val message: String = "",
     @SerializedName("elder_speech") val elderSpeech: String = "",
+    @SerializedName("auto_action_seconds") val autoActionSeconds: Int = 10,
+    @SerializedName("target_package") val targetPackage: String? = null,
     @SerializedName("event_id") val eventId: Long? = null
 )
 

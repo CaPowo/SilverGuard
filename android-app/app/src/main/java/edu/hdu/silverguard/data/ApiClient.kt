@@ -376,5 +376,21 @@ class ApiClient(private val prefs: PrefsStore) {
         dataType = HandleEventData::class.java
     )
 
+    suspend fun getMe(): UserWrapperData = executeRequest(
+        method = "GET",
+        path = "/api/v1/auth/me",
+        bodyObj = null,
+        authMode = AuthMode.CHILD,
+        dataType = UserWrapperData::class.java
+    )
+
+    suspend fun updateMyAvatar(avatarData: String): UserWrapperData = executeRequest(
+        method = "PATCH",
+        path = "/api/v1/auth/avatar",
+        bodyObj = mapOf("avatar_data" to avatarData),
+        authMode = AuthMode.CHILD,
+        dataType = UserWrapperData::class.java
+    )
+
     private enum class AuthMode { NONE, ELDER, CHILD }
 }

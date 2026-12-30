@@ -127,20 +127,36 @@ class ElderGuardForegroundService : Service() {
             val res = SilverGuardApp.instance.api.uploadAppScan(listOf(scanned))
             val audit = res.apps.firstOrNull() ?: return
             RuntimeBus.mergeSingleElderAudit(res.healthScore, audit)
+            if (res.blockedPackages.isNotEmpty() || res.autoBlockedPackages.isNotEmpty()) {
+                val mergedBlocked = (prefs.blockedPackages + res.blockedPackages + res.autoBlockedPackages)
+                    .map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                prefs.blockedPackages = mergedBlocked
+                RuntimeBus.updateBlockedPackages(mergedBlocked)
+            }
 
+            val isCriticalAutoBlocked =
+                audit.riskLevel == "CRITICAL" || audit.controlStatus == "BLOCKED" || pkg in res.autoBlockedPackages
             val isHighRisk = audit.riskLevel in setOf("CRITICAL", "HIGH") && audit.controlStatus != "TRUSTED"
-            if (isHighRisk) {
+            if (isHighRisk || isCriticalAutoBlocked) {
                 val appLabel = audit.appName.ifBlank { scanned.appName }
-                val speech = audit.elderSpeech.ifBlank {
-                    "请注意！刚刚安装的软件《$appLabel》不太安全，可能会乱弹广告或骗您误点，建议不要打开，已经告诉您的家人。"
+                val guardian = prefs.primaryGuardianName.ifBlank { "家人" }
+                val autoSec = prefs.overlayAutoActionSeconds
+                val speech = if (isCriticalAutoBlocked) {
+                    "${guardian}提醒您：刚刚安装的软件《$appLabel》非常危险，守护盾已经帮您自动锁死打不开，点下方按钮可以卸载它，${autoSec}秒后自动收起。"
+                } else {
+                    audit.elderSpeech.ifBlank {
+                        "${guardian}提醒您：刚刚安装的软件《$appLabel》不太安全，可能会乱弹广告或骗您误点，千万不要打开，已经通知您的家人。"
+                    }
                 }
                 executeDirective(
                     DirectiveDto(
                         action = "SHOW_WARNING_OVERLAY",
                         riskLevel = audit.riskLevel,
-                        title = "刚安装的《$appLabel》有风险",
+                        title = if (isCriticalAutoBlocked) "危险软件《$appLabel》已自动锁死" else "刚安装的《$appLabel》有风险",
                         message = speech,
-                        elderSpeech = speech
+                        elderSpeech = speech,
+                        autoActionSeconds = autoSec,
+                        targetPackage = if (isCriticalAutoBlocked) pkg else null
                     )
                 )
             }
@@ -191,6 +207,12 @@ class ElderGuardForegroundService : Service() {
                         }
                         prefs.boundGuardians = names
                         RuntimeBus.updateBoundGuardians(names)
+                        val pName = res.primaryGuardianName.ifBlank { names.firstOrNull().orEmpty() }
+                        prefs.primaryGuardianName = pName
+                        prefs.primaryGuardianAvatar = res.primaryGuardianAvatar
+                        prefs.overlayAutoActionSeconds = res.overlayAutoActionSeconds
+                        RuntimeBus.updatePrimaryGuardian(pName, res.primaryGuardianAvatar)
+                        RuntimeBus.updateOverlayAutoActionSeconds(res.overlayAutoActionSeconds)
                         val blockedSet = res.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
                         prefs.blockedPackages = blockedSet
                         RuntimeBus.updateBlockedPackages(blockedSet)
@@ -232,6 +254,11 @@ class ElderGuardForegroundService : Service() {
                         if (apps.isNotEmpty()) {
                             val res = SilverGuardApp.instance.api.uploadAppScan(apps)
                             RuntimeBus.updateElderScan(res.healthScore, res.apps)
+                            if (res.blockedPackages.isNotEmpty()) {
+                                val bs = res.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                                prefs.blockedPackages = bs
+                                RuntimeBus.updateBlockedPackages(bs)
+                            }
                         }
                     } catch (_: Exception) {
                     }
@@ -353,8 +380,19 @@ class ElderGuardForegroundService : Service() {
                         if (s.isNotBlank()) names.add(s)
                     }
                     val finalNames = if (names.isEmpty() && count > 0) listOf("家人") else names
+                    val pName = obj.get("primary_guardian_name")?.asString?.trim().orEmpty()
+                        .ifBlank { finalNames.firstOrNull().orEmpty() }
+                    val pAvatar = obj.get("primary_guardian_avatar")?.asString?.trim().orEmpty()
                     SilverGuardApp.instance.prefs.boundGuardians = finalNames
+                    SilverGuardApp.instance.prefs.primaryGuardianName = pName
+                    if (obj.has("primary_guardian_avatar")) {
+                        SilverGuardApp.instance.prefs.primaryGuardianAvatar = pAvatar
+                    }
                     RuntimeBus.updateBoundGuardians(finalNames)
+                    RuntimeBus.updatePrimaryGuardian(
+                        pName,
+                        SilverGuardApp.instance.prefs.primaryGuardianAvatar
+                    )
                     if (prevEmpty && finalNames.isNotEmpty()) {
                         val who = finalNames.joinToString("、")
                         RuntimeBus.addElderRecord(
@@ -454,6 +492,11 @@ class ElderGuardForegroundService : Service() {
                     val scanned = AppScanner.scanInstalledThirdPartyApps(applicationContext)
                     val res = SilverGuardApp.instance.api.uploadAppScan(scanned)
                     RuntimeBus.updateElderScan(res.healthScore, res.apps)
+                    if (res.blockedPackages.isNotEmpty()) {
+                        val bs = res.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                        SilverGuardApp.instance.prefs.blockedPackages = bs
+                        RuntimeBus.updateBlockedPackages(bs)
+                    }
                     val speech = if (res.highRiskCount > 0) {
                         "体检完成，发现 ${res.highRiskCount} 个需要留意的风险应用，已同步告知您的家人。"
                     } else {

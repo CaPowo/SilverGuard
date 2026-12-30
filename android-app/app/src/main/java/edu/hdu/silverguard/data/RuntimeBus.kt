@@ -32,6 +32,15 @@ object RuntimeBus {
     private val _boundGuardians = MutableStateFlow<List<String>>(emptyList())
     val boundGuardians = _boundGuardians.asStateFlow()
 
+    private val _primaryGuardianName = MutableStateFlow("")
+    val primaryGuardianName = _primaryGuardianName.asStateFlow()
+
+    private val _primaryGuardianAvatar = MutableStateFlow("")
+    val primaryGuardianAvatar = _primaryGuardianAvatar.asStateFlow()
+
+    private val _overlayAutoActionSeconds = MutableStateFlow(10)
+    val overlayAutoActionSeconds = _overlayAutoActionSeconds.asStateFlow()
+
     // Authoritative server-synced blocklist (populated by heartbeat + BLOCK_APP/TRUST_APP commands)
     private val _blockedPackages = MutableStateFlow<Set<String>>(emptySet())
     val blockedPackages = _blockedPackages.asStateFlow()
@@ -84,6 +93,15 @@ object RuntimeBus {
 
     fun updateBoundGuardians(names: List<String>) {
         _boundGuardians.value = names
+    }
+
+    fun updatePrimaryGuardian(name: String, avatarData: String) {
+        _primaryGuardianName.value = name.trim()
+        _primaryGuardianAvatar.value = avatarData.trim()
+    }
+
+    fun updateOverlayAutoActionSeconds(seconds: Int) {
+        _overlayAutoActionSeconds.value = seconds.coerceIn(3, 30)
     }
 
     fun updateBlockedPackages(packages: Collection<String>) {

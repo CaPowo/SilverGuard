@@ -20,6 +20,8 @@ class SilverGuardApp : Application() {
         prefs = PrefsStore(this)
         api = ApiClient(prefs)
         RuntimeBus.updateBoundGuardians(prefs.boundGuardians)
+        RuntimeBus.updatePrimaryGuardian(prefs.primaryGuardianName, prefs.primaryGuardianAvatar)
+        RuntimeBus.updateOverlayAutoActionSeconds(prefs.overlayAutoActionSeconds)
         RuntimeBus.updateBlockedPackages(prefs.blockedPackages)
         createNotificationChannels()
     }

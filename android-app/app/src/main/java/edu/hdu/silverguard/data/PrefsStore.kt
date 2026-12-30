@@ -78,6 +78,22 @@ class PrefsStore(context: Context) {
             .putStringSet(KEY_BLOCKED_PACKAGES, value.map { it.trim() }.filter { it.isNotBlank() }.toSet())
             .apply()
 
+    var primaryGuardianName: String
+        get() = prefs.getString(KEY_PRIMARY_GUARDIAN_NAME, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_PRIMARY_GUARDIAN_NAME, value.trim()).apply()
+
+    var primaryGuardianAvatar: String
+        get() = prefs.getString(KEY_PRIMARY_GUARDIAN_AVATAR, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_PRIMARY_GUARDIAN_AVATAR, value.trim()).apply()
+
+    var overlayAutoActionSeconds: Int
+        get() = prefs.getInt(KEY_OVERLAY_AUTO_SECONDS, 10).coerceIn(3, 30)
+        set(value) = prefs.edit().putInt(KEY_OVERLAY_AUTO_SECONDS, value.coerceIn(3, 30)).apply()
+
+    var childAvatarData: String
+        get() = prefs.getString(KEY_CHILD_AVATAR, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CHILD_AVATAR, value.trim()).apply()
+
     fun hasElderCredentials(): Boolean = !deviceId.isNullOrBlank() && !deviceToken.isNullOrBlank()
 
     fun clearElderCredentials() {
@@ -86,6 +102,8 @@ class PrefsStore(context: Context) {
             .remove(KEY_DEVICE_TOKEN)
             .remove(KEY_BOUND_GUARDIANS)
             .remove(KEY_BLOCKED_PACKAGES)
+            .remove(KEY_PRIMARY_GUARDIAN_NAME)
+            .remove(KEY_PRIMARY_GUARDIAN_AVATAR)
             .apply()
     }
 
@@ -147,6 +165,7 @@ class PrefsStore(context: Context) {
             .remove(KEY_DISPLAY_NAME)
             .remove(KEY_USER_ROLE)
             .remove(KEY_SELECTED_DEVICE_ID)
+            .remove(KEY_CHILD_AVATAR)
             .apply()
     }
 
@@ -162,6 +181,10 @@ class PrefsStore(context: Context) {
         private const val KEY_TTS_ENABLED = "elder_tts_enabled"
         private const val KEY_BOUND_GUARDIANS = "elder_bound_guardians"
         private const val KEY_BLOCKED_PACKAGES = "elder_blocked_packages"
+        private const val KEY_PRIMARY_GUARDIAN_NAME = "elder_primary_guardian_name"
+        private const val KEY_PRIMARY_GUARDIAN_AVATAR = "elder_primary_guardian_avatar"
+        private const val KEY_OVERLAY_AUTO_SECONDS = "elder_overlay_auto_seconds"
+        private const val KEY_CHILD_AVATAR = "child_avatar_data"
         private const val KEY_ACCESS_TOKEN = "child_access_token"
         private const val KEY_REFRESH_TOKEN = "child_refresh_token"
         private const val KEY_USER_ID = "child_user_id"
