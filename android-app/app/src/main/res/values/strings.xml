@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">银龄守护盾</string>
+    <string name="accessibility_service_label">银龄守护盾 · 长辈防护服务</string>
+    <string name="accessibility_service_description">仅在长辈守护模式下运行：将当前前台窗口文本上报云端安全中心研判，及时拦截虚假领奖弹窗、异常跳转与系统设置诱导，并在家人发来语音劝阻时弹出大字提醒。</string>
+</resources>
