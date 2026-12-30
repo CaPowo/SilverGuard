@@ -133,10 +133,16 @@ fun ElderHomeScreen(
                     AppScanner.scanInstalledThirdPartyApps(context)
                 }
                 if (apps.isEmpty()) {
+                    try {
+                        val res = api.uploadAppScan(emptyList(), fullScan = true)
+                        RuntimeBus.updateElderScan(res.healthScore, emptyList())
+                    } catch (_: Exception) {
+                        RuntimeBus.updateElderScan(100, emptyList())
+                    }
                     statusBanner = "未发现第三方应用，手机非常干净。"
                     SpeechHelper.speak(context, "体检完成，手机非常干净，请放心使用。")
                 } else {
-                    val res = api.uploadAppScan(apps)
+                    val res = api.uploadAppScan(apps, fullScan = true)
                     RuntimeBus.updateElderScan(res.healthScore, res.apps)
                     val blockedFromScan = (res.blockedPackages + res.autoBlockedPackages +
                         res.apps.filter { it.controlStatus == "BLOCKED" }.map { it.packageName })
@@ -231,6 +237,30 @@ fun ElderHomeScreen(
         while (true) {
             delay(2_000L)
             RuntimeBus.setAccessibilityActive(ElderGuardForegroundService.isAccessibilityEnabled(context))
+            // Keep local Elder list clean if any app was uninstalled via system Settings
+            val currentApps = RuntimeBus.elderApps.value
+            if (currentApps.isNotEmpty()) {
+                val pm = context.packageManager
+                val removed = currentApps.filter { app ->
+                    try {
+                        pm.getApplicationInfo(app.packageName, 0)
+                        false
+                    } catch (_: Exception) {
+                        true
+                    }
+                }
+                removed.forEach { app ->
+                    RuntimeBus.removeElderApp(app.packageName)
+                    prefs.blockedPackages = prefs.blockedPackages - app.packageName
+                    scope.launch {
+                        try {
+                            val r = api.reportAppUninstalled(app.packageName)
+                            RuntimeBus.updateElderHealthScore(r.healthScore)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
         }
     }
 

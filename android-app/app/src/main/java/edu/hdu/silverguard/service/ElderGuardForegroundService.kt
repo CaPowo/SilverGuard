@@ -68,6 +68,15 @@ class ElderGuardForegroundService : Service() {
                             riskLevel = "SAFE"
                         )
                         SpeechHelper.speak(applicationContext, "太好了，软件已经成功卸载，手机更安全了。")
+                        if (prefs.role == AppRole.ELDER && prefs.hasElderCredentials()) {
+                            scope.launch {
+                                try {
+                                    val res = SilverGuardApp.instance.api.reportAppUninstalled(pkg)
+                                    RuntimeBus.updateElderHealthScore(res.healthScore)
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -272,7 +281,7 @@ class ElderGuardForegroundService : Service() {
                     try {
                         val apps = AppScanner.scanInstalledThirdPartyApps(applicationContext)
                         if (apps.isNotEmpty()) {
-                            val res = SilverGuardApp.instance.api.uploadAppScan(apps)
+                            val res = SilverGuardApp.instance.api.uploadAppScan(apps, fullScan = true)
                             RuntimeBus.updateElderScan(res.healthScore, res.apps)
                             if (res.blockedPackages.isNotEmpty()) {
                                 val bs = res.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()
@@ -515,7 +524,7 @@ class ElderGuardForegroundService : Service() {
                 // Also run scan directly in background so even if UI is minimized it completes!
                 try {
                     val scanned = AppScanner.scanInstalledThirdPartyApps(applicationContext)
-                    val res = SilverGuardApp.instance.api.uploadAppScan(scanned)
+                    val res = SilverGuardApp.instance.api.uploadAppScan(scanned, fullScan = true)
                     RuntimeBus.updateElderScan(res.healthScore, res.apps)
                     if (res.blockedPackages.isNotEmpty()) {
                         val bs = res.blockedPackages.map { it.trim() }.filter { it.isNotBlank() }.toSet()

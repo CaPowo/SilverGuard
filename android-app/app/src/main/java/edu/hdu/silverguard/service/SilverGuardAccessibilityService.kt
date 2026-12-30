@@ -74,6 +74,16 @@ class SilverGuardAccessibilityService : AccessibilityService() {
                 Intent.ACTION_PACKAGE_REMOVED -> if (!replacing) {
                     SilverGuardApp.instance.prefs.blockedPackages = SilverGuardApp.instance.prefs.blockedPackages - pkg
                     RuntimeBus.removeElderApp(pkg)
+                    val prefs = SilverGuardApp.instance.prefs
+                    if (prefs.role == AppRole.ELDER && prefs.hasElderCredentials()) {
+                        scope.launch {
+                            try {
+                                val res = SilverGuardApp.instance.api.reportAppUninstalled(pkg)
+                                RuntimeBus.updateElderHealthScore(res.healthScore)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
                 }
             }
         }

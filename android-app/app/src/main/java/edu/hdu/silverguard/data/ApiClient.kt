@@ -223,12 +223,20 @@ class ApiClient(private val prefs: PrefsStore) {
         dataType = HeartbeatData::class.java
     )
 
-    suspend fun uploadAppScan(apps: List<AppScanItemReq>): AppScanData = executeRequest(
+    suspend fun uploadAppScan(apps: List<AppScanItemReq>, fullScan: Boolean = false): AppScanData = executeRequest(
         method = "POST",
         path = "/api/v1/elder/apps/scan",
-        bodyObj = mapOf("apps" to apps),
+        bodyObj = mapOf("apps" to apps, "full_scan" to fullScan),
         authMode = AuthMode.ELDER,
         dataType = AppScanData::class.java
+    )
+
+    suspend fun reportAppUninstalled(packageName: String): AppUninstalledData = executeRequest(
+        method = "DELETE",
+        path = "/api/v1/elder/apps/${java.net.URLEncoder.encode(packageName.trim(), "UTF-8")}",
+        bodyObj = null,
+        authMode = AuthMode.ELDER,
+        dataType = AppUninstalledData::class.java
     )
 
     suspend fun reportWindowTelemetry(req: WindowTelemetryReq): WindowTelemetryData = executeRequest(

@@ -126,6 +126,12 @@ data class AppScanData(
     val apps: List<AppAuditDto> = emptyList()
 )
 
+data class AppUninstalledData(
+    val removed: Boolean = false,
+    @SerializedName("package_name") val packageName: String = "",
+    @SerializedName("health_score") val healthScore: Int = 100
+)
+
 data class WindowTelemetryReq(
     @SerializedName("package_name") val packageName: String,
     @SerializedName("app_name") val appName: String,
