@@ -1,7 +1,7 @@
 export type UserRole = 'USER' | 'ADMIN'
 export type RiskLevel = 'SAFE' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
 export type ControlStatus = 'NORMAL' | 'BLOCKED' | 'TRUSTED'
-export type EventType = 'AD_POPUP' | 'ILLEGAL_JUMP' | 'SETTINGS_HIJACK' | 'BLOCKED_LAUNCH'
+export type EventType = 'AD_POPUP' | 'ILLEGAL_JUMP' | 'SETTINGS_HIJACK' | 'BLOCKED_LAUNCH' | 'INSTALL_BLOCKED'
 export type CommandType = 'VOICE_WARN' | 'BLOCK_APP' | 'TRUST_APP' | 'TRIGGER_SCAN'
 export type CommunityVerdict = 'OBSERVING' | 'CONFIRMED_ROGUE' | 'FALSE_POSITIVE'
 export type MlAlgorithm = 'rule_tree' | 'logistic_regression' | 'random_forest' | 'gbdt' | 'mlp'
@@ -38,6 +38,7 @@ export interface UserProfile {
   username: string
   phone?: string | null
   display_name: string
+  avatar_data?: string
   role: UserRole
   community_id?: number | null
   is_active: boolean
@@ -250,6 +251,9 @@ export interface DynamicSystemConfig {
   bind_max_attempts_per_min: number
   llm_enable_stage2: boolean
   llm_fallback_on_all_failed: boolean
+  block_sideload_install: boolean
+  auto_block_critical_apps: boolean
+  overlay_auto_action_seconds: number
   llm_temperature: number
   llm_force_json_object: boolean
   llm_static_system_prompt: string

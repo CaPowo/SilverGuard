@@ -70,6 +70,12 @@ export const useAuthStore = defineStore('auth', () => {
     return data
   }
 
+  async function updateAvatar(avatarData: string) {
+    const res = await authApi.updateAvatar(avatarData)
+    user.value = res.user
+    return res.user
+  }
+
   async function logout() {
     const rt = refreshToken.value
     clearSession()
@@ -94,6 +100,7 @@ export const useAuthStore = defineStore('auth', () => {
     bootstrap,
     login,
     register,
+    updateAvatar,
     logout,
   }
 })

@@ -28,4 +28,7 @@ export const authApi = {
 
   changePassword: (payload: { old_password: string; new_password: string }) =>
     apiPatch<{ updated: boolean }>('/api/v1/auth/password', payload),
+
+  updateAvatar: (avatar_data: string) =>
+    apiPatch<{ user: UserProfile }>('/api/v1/auth/avatar', { avatar_data }),
 }

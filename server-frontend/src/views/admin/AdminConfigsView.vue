@@ -122,6 +122,27 @@ onMounted(loadAll)
       </section>
 
       <section class="sg-card p-6 space-y-4">
+        <div>
+          <h2 class="text-sm font-bold text-[#26221C]">安装拦截与适老自动兜底</h2>
+          <p class="text-xs text-[#6E6558] mt-0.5">默认采用「智能分级拦截」（仅自动取消高危/黑名单/诱饵或强跳拉起的侧载安装，不误拦官方正版）</p>
+        </div>
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs items-center">
+          <label class="inline-flex items-center gap-2 cursor-pointer">
+            <input v-model="cfg.block_sideload_install" type="checkbox" class="accent-[#2D6A4F]" />
+            <span>严控模式：一刀切禁止所有未知侧载 APK 安装</span>
+          </label>
+          <label class="inline-flex items-center gap-2 cursor-pointer">
+            <input v-model="cfg.auto_block_critical_apps" type="checkbox" class="accent-[#2D6A4F]" />
+            <span>极危新装应用自动落黑锁死（无法打开）</span>
+          </label>
+          <div class="flex items-center gap-2">
+            <label class="text-[#6E6558] shrink-0">长辈端默认倒计时(秒)</label>
+            <input v-model.number="cfg.overlay_auto_action_seconds" type="number" min="3" max="30" class="sg-input w-24 tabular-nums" />
+          </div>
+        </div>
+      </section>
+
+      <section class="sg-card p-6 space-y-4">
         <h2 class="text-sm font-bold text-[#26221C]">时效与限流参数</h2>
         <div class="grid grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
           <div><label class="block text-[#6E6558] mb-1">绑定码有效期(秒)</label><input v-model.number="cfg.bind_code_ttl_seconds" type="number" class="sg-input w-full" /></div>

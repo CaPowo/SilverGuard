@@ -8,6 +8,7 @@ export const EVENT_TYPE_LABEL: Record<EventType, string> = {
   ILLEGAL_JUMP: '高频非法跳转',
   SETTINGS_HIJACK: '敏感设置劫持',
   BLOCKED_LAUNCH: '已拉黑应用强启',
+  INSTALL_BLOCKED: '阻止高危软件安装',
 }
 
 export const RISK_LEVEL_LABEL: Record<RiskLevel, string> = {

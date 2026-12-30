@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { KeyRound, LayoutDashboard, LogOut, Shield } from 'lucide-vue-next'
+import { Camera, KeyRound, LayoutDashboard, LogOut, Shield } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
 import { useRealtimeStore } from '@/stores/realtime'
+import AvatarModal from '@/components/AvatarModal.vue'
 import PasswordModal from '@/components/PasswordModal.vue'
 
 const auth = useAuthStore()
 const realtime = useRealtimeStore()
 const router = useRouter()
 const showPasswordModal = ref(false)
+const showAvatarModal = ref(false)
 
 async function handleLogout() {
   realtime.disconnect()
@@ -50,9 +52,30 @@ async function handleLogout() {
             <span>管理后台</span>
           </RouterLink>
 
-          <span class="hidden sm:inline text-sm font-medium text-[#26221C] px-1">
-            {{ auth.user?.display_name || auth.user?.username }}
-          </span>
+          <button
+            type="button"
+            title="设置亲情头像（长辈端安全弹窗将展示您的照片）"
+            class="inline-flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full hover:bg-[#EAE0CA] transition-colors cursor-pointer"
+            @click="showAvatarModal = true"
+          >
+            <span class="relative w-7 h-7 rounded-full overflow-hidden border border-[#2D6A4F]/40 bg-[#EFE6D2] flex items-center justify-center shrink-0">
+              <img
+                v-if="auth.user?.avatar_data"
+                :src="auth.user.avatar_data"
+                alt="头像"
+                class="w-full h-full object-cover"
+              />
+              <span v-else class="text-xs font-bold text-[#2D6A4F]">
+                {{ (auth.user?.display_name || auth.user?.username || '家').slice(0, 1) }}
+              </span>
+              <span class="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#2D6A4F] text-white flex items-center justify-center">
+                <Camera class="w-2 h-2" />
+              </span>
+            </span>
+            <span class="hidden sm:inline text-sm font-medium text-[#26221C]">
+              {{ auth.user?.display_name || auth.user?.username }}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -79,6 +102,7 @@ async function handleLogout() {
       <RouterView />
     </main>
 
+    <AvatarModal :open="showAvatarModal" @close="showAvatarModal = false" />
     <PasswordModal :open="showPasswordModal" @close="showPasswordModal = false" />
   </div>
 </template>
