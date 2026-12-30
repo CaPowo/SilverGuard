@@ -20,9 +20,10 @@ from app.core.security import (
     verify_password,
 )
 from app.core.ttl_store import get_ttl_store
-from app.models.entities import Community, User, UserSession
-from app.schemas.auth import LoginReq, PasswordChangeReq, RefreshReq, RegisterReq, UserOut
+from app.models.entities import Community, DeviceBinding, User, UserSession
+from app.schemas.auth import AvatarUpdateReq, LoginReq, PasswordChangeReq, RefreshReq, RegisterReq, UserOut
 from app.services.policy_store import get_policy
+from app.services.ws_manager import ws_manager
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Public · Authentication"])
 
@@ -33,6 +34,7 @@ def _user_dict(user: User) -> dict[str, Any]:
         username=user.username,
         phone=user.phone,
         display_name=user.display_name,
+        avatar_data=user.avatar_data or "",
         role=user.role,
         community_id=user.community_id,
         is_active=user.is_active,
@@ -175,6 +177,61 @@ async def logout_user(
 @router.get("/me")
 async def get_me(current_user: User = Depends(get_current_user)) -> dict[str, Any]:
     return ok_response({"user": _user_dict(current_user)})
+
+
+@router.patch("/avatar")
+async def update_my_avatar(
+    req: AvatarUpdateReq,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    raw = (req.avatar_data or "").strip()
+    if raw:
+        valid_prefix = raw.startswith(
+            ("data:image/jpeg;base64,", "data:image/jpg;base64,", "data:image/png;base64,", "data:image/webp;base64,")
+        )
+        if not valid_prefix:
+            raise ApiError(400, "BAD_REQUEST", "头像格式必须为 PNG/JPEG/WebP Base64 Data URI")
+    current_user.avatar_data = raw
+    await db.flush()
+
+    # Push fresh guardian avatar live to all bound elder devices so overlays display the child's face immediately
+    bound_dev_ids = list(
+        (
+            await db.execute(
+                select(DeviceBinding.device_id).where(
+                    DeviceBinding.user_id == current_user.id,
+                    DeviceBinding.status == "ACTIVE",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for dev_id in bound_dev_ids:
+        rows = (
+            await db.execute(
+                select(User.display_name, User.username, User.avatar_data)
+                .join(DeviceBinding, DeviceBinding.user_id == User.id)
+                .where(DeviceBinding.device_id == dev_id, DeviceBinding.status == "ACTIVE")
+                .order_by(DeviceBinding.bound_at.asc())
+            )
+        ).all()
+        names = [((dn or un or "家人").strip()) for dn, un, _ in rows]
+        primary_name = names[0] if names else ""
+        primary_avatar = next((av for _, _, av in rows if (av or "").strip()), "")
+        await ws_manager.send_to_device(
+            str(dev_id),
+            {
+                "type": "BINDING_UPDATED",
+                "bound_guardian_count": len(names),
+                "bound_guardians": names,
+                "primary_guardian_name": primary_name,
+                "primary_guardian_avatar": primary_avatar,
+            },
+        )
+
+    return ok_response({"user": _user_dict(current_user)}, message="亲情头像已同步至长辈端")
 
 
 @router.patch("/password")

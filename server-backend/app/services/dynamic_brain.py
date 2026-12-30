@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.ttl_store import get_ttl_store
 from app.ml.features import TRUSTED_PACKAGE_PREFIXES
-from app.models.entities import AppAudit, ElderDevice, SecurityEvent
+from app.models.entities import AppAudit, ElderDevice, SecurityEvent, ThreatIntelligence
 from app.schemas.device import serialize_event
 from app.services.intelligence import (
     aggregate_threat_intelligence_from_event,
@@ -40,6 +40,40 @@ SETTINGS_OR_INSTALLER_PACKAGES = (
     "com.android.settings",
     "com.android.packageinstaller",
     "com.google.android.packageinstaller",
+)
+
+INSTALLER_PACKAGES = (
+    "com.android.packageinstaller",
+    "com.google.android.packageinstaller",
+    "com.miui.packageinstaller",
+    "com.oplus.appdetail",
+    "com.coloros.appdetail",
+    "com.vivo.appstore",
+)
+
+INSTALL_DIALOG_CUES = (
+    "是否要安装",
+    "要安装此应用",
+    "安装此应用",
+    "继续安装",
+    "仍要安装",
+    "未知应用",
+    "风险应用",
+    "do you want to install",
+    "install this app",
+    "want to install an update",
+)
+
+HIGH_RISK_INSTALL_BAIT_KEYWORDS = (
+    "领鸡蛋", "免费领", "红包", "现金", "提现", "赚钱", "走路赚", "刷宝", "刮刮乐",
+    "清理", "垃圾", "省电", "极速", "加速", "wifi", "万能钥匙", "免费听书", "万年历",
+    "看视频赚", "抢单", "中大奖", "清理大师",
+)
+
+SAFE_OFFICIAL_INSTALL_NAMES = (
+    "银龄守护盾", "微信", "支付宝", "铁路12306", "交管12123", "高德地图",
+    "百度地图", "钉钉", "个人所得税", "学习强国", "中国建设银行", "中国工商银行",
+    "中国农业银行", "中国银行", "招商银行", "云闪付", "微信读书",
 )
 
 BROWSER_OR_INSTALLER_HINTS = (
@@ -71,6 +105,7 @@ def _noop_result(health_score: int, throttled: bool = False) -> dict[str, Any]:
             "title": "",
             "message": "",
             "elder_speech": "",
+            "auto_action_seconds": 0,
             "event_id": None,
         },
         "event": None,
@@ -85,6 +120,18 @@ async def _enrich_dynamic_event(
     visible_text: str,
     jump_chain: str,
 ) -> dict[str, Any]:
+    if event_type == "INSTALL_BLOCKED":
+        return {
+            "risk_level": "CRITICAL",
+            "title": f"已拦截高危软件安装：{app_name}",
+            "ai_analysis": (
+                f"【智能安装前拦截】监测到长辈端正在系统安装器中安装高风险/可疑来源软件《{app_name}》"
+                f"（链路：{jump_chain}，界面文本：「{visible_text[:120]}」），云端已立即下发取消安装并返回桌面指令（0 Token）。"
+            ),
+            "elder_speech": f"危险！“{app_name}”是不安全的软件，千万不要安装！守护盾正在为您自动取消并返回安全桌面。",
+            "analysis_engine": "cloud-install-guard (0-token)",
+        }
+
     if event_type == "BLOCKED_LAUNCH":
         return {
             "risk_level": "HIGH",
@@ -204,6 +251,79 @@ async def evaluate_window_telemetry(
         action = "FORCE_HOME_AND_WARN"
         culprit_name = blocked_audit.app_name or display_name
 
+    # ---- Rule 1.5: Smart Tiered Pre-Install Interception Gate (0-Token) ----
+    is_installer_pkg = any(pkg.lower().startswith(p) for p in INSTALLER_PACKAGES) or "packageinstaller" in pkg.lower()
+    if not detected_type and is_installer_pkg:
+        text_l = text.lower()
+        is_install_confirm = any(cue in text_l for cue in INSTALL_DIALOG_CUES) or (
+            ("安装" in text or "install" in text_l) and ("取消" in text or "cancel" in text_l)
+        )
+        is_official_safe_name = any(safe_n in text for safe_n in SAFE_OFFICIAL_INSTALL_NAMES)
+        if is_install_confirm and not is_official_safe_name:
+            strict_sideload = bool(policy.get("block_sideload_install", False))
+            matched_install_name = ""
+            should_block_install = False
+
+            # (a) Match device's BLOCKED apps or Community CONFIRMED_ROGUE / CRITICAL threats
+            blocked_names = [
+                n for n in (
+                    await db.execute(
+                        select(AppAudit.app_name).where(
+                            AppAudit.device_id == device.id,
+                            AppAudit.control_status == "BLOCKED",
+                        )
+                    )
+                ).scalars().all()
+                if n and len(n.strip()) >= 2
+            ]
+            rogue_names = [
+                n for n in (
+                    await db.execute(
+                        select(ThreatIntelligence.app_name).where(
+                            (ThreatIntelligence.community_verdict == "CONFIRMED_ROGUE")
+                            | (ThreatIntelligence.max_risk_level == "CRITICAL")
+                        )
+                    )
+                ).scalars().all()
+                if n and len(n.strip()) >= 2
+            ]
+            for cand in blocked_names + rogue_names:
+                if cand.strip() in text:
+                    matched_install_name = cand.strip()
+                    should_block_install = True
+                    break
+
+            # (b) Smart tiered check: elder-trap bait name in installer dialog
+            if not should_block_install:
+                for bait in HIGH_RISK_INSTALL_BAIT_KEYWORDS:
+                    if bait in text_l:
+                        matched_install_name = f"可疑{bait}类软件"
+                        should_block_install = True
+                        break
+
+            # (c) Smart tiered check: installer launched within 12s from non-trusted 3rd-party / browser jump
+            if not should_block_install:
+                now_ts = time.time()
+                for h in reversed(history[:-1]):
+                    if now_ts - float(h.get("ts", 0)) <= 12.0:
+                        h_pkg = h.get("package_name", "")
+                        if h_pkg and not any(h_pkg.lower().startswith(p) for p in INSTALLER_PACKAGES):
+                            if not _is_trusted_or_system(h_pkg) or any(b in h_pkg.lower() for b in ("browser", "chrome", "download")):
+                                matched_install_name = h.get("app_name") or "陌生来源安装包"
+                                should_block_install = True
+                                break
+
+            # (d) Strict mode toggle from admin policy: block all unknown sideloaded APK installs
+            if not should_block_install and strict_sideload:
+                matched_install_name = "未知来源软件"
+                should_block_install = True
+
+            if should_block_install:
+                detected_type = "INSTALL_BLOCKED"
+                action = "CANCEL_INSTALL_AND_WARN"
+                culprit_pkg = pkg
+                culprit_name = matched_install_name or "可疑安装包"
+
     # ---- Rule 2: Settings Hijack Detection (3rd-party App -> System Settings sensitive screen) ----
     if not detected_type and any(pkg.lower().startswith(s) for s in SETTINGS_OR_INSTALLER_PACKAGES):
         sensitive_kws = policy.get("sensitive_settings_keywords", [])
@@ -271,14 +391,19 @@ async def evaluate_window_telemetry(
         return _noop_result(int(device.health_score))
 
     # Apply TTL debounce (from dynamic `system_configs`)
+    auto_sec = int(policy.get("overlay_auto_action_seconds", 10))
     debounce_sec = int(policy.get("event_rate_limit_seconds", 6))
     allowed = await ttl_store.acquire_event_throttle(str(device.id), culprit_pkg, detected_type, debounce_sec)
     if not allowed:
-        # For hard-enforcement actions (BLOCKED_LAUNCH / SETTINGS_HIJACK), rate-limiting MUST only
-        # suppress duplicate DB events and child WS spam — NEVER downgrade FORCE_HOME_AND_WARN to NOOP,
-        # otherwise rapid re-launches within the debounce window would bypass blocking!
-        if action == "FORCE_HOME_AND_WARN":
-            if detected_type == "BLOCKED_LAUNCH":
+        # For hard-enforcement actions (BLOCKED_LAUNCH / SETTINGS_HIJACK / INSTALL_BLOCKED), rate-limiting MUST only
+        # suppress duplicate DB events and child WS spam — NEVER downgrade mandatory protection to NOOP!
+        if action in ("FORCE_HOME_AND_WARN", "CANCEL_INSTALL_AND_WARN"):
+            if detected_type == "INSTALL_BLOCKED":
+                title = f"已拦截高危软件安装：{culprit_name}"
+                msg = f"检测到正在安装高危软件《{culprit_name}》，{auto_sec}秒后将自动帮您取消安装并返回安全桌面。"
+                speech = f"危险！“{culprit_name}”是不安全的软件，千万不要安装！{auto_sec}秒后自动帮您取消并返回桌面。"
+                risk_lvl = "CRITICAL"
+            elif detected_type == "BLOCKED_LAUNCH":
                 title = f"已自动拦截黑名单应用：{culprit_name}"
                 msg = f"《{culprit_name}》已被您的家人加入拦截保护，守护盾已帮您安全关闭。"
                 speech = f"“{culprit_name}”已经被您的子女标记为危险软件，守护盾已帮您安全关闭。"
@@ -293,11 +418,12 @@ async def evaluate_window_telemetry(
                 "detected_event_type": detected_type,
                 "health_score": int(device.health_score),
                 "directive": {
-                    "action": "FORCE_HOME_AND_WARN",
+                    "action": action,
                     "risk_level": risk_lvl,
                     "title": title,
                     "message": msg,
                     "elder_speech": speech,
+                    "auto_action_seconds": auto_sec,
                     "event_id": None,
                 },
                 "event": None,
@@ -340,6 +466,7 @@ async def evaluate_window_telemetry(
         "title": event.title,
         "message": event.ai_analysis,
         "elder_speech": event.elder_speech,
+        "auto_action_seconds": auto_sec,
         "event_id": event.id,
     }
 

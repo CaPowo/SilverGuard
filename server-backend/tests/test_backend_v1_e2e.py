@@ -410,9 +410,36 @@ async def test_dynamic_brain_commands_ack_community_shortcircuit_and_ml_full_flo
     code = (await client.post("/api/v1/elder/bind-code", json={}, headers=dev_hdr)).json()["data"]["bind_code"]
     assert (await client.post("/api/v1/guardian/bindings", json={"bind_code": code, "relation_label": "爷爷"}, headers=hdr_a)).status_code == 200
 
-    # Heartbeat check
+    # Heartbeat check + Guardian Avatar sync check
+    tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+    av_res = await client.patch("/api/v1/auth/avatar", json={"avatar_data": tiny_png}, headers=hdr_a)
+    assert av_res.status_code == 200 and av_res.json()["data"]["user"]["avatar_data"] == tiny_png
+
     hb = await client.post("/api/v1/elder/heartbeat", json={"guard_enabled": True}, headers=dev_hdr)
     assert hb.status_code == 200 and hb.json()["data"]["guard_enabled"] is True
+    assert hb.json()["data"]["primary_guardian_avatar"] == tiny_png
+    assert hb.json()["data"]["overlay_auto_action_seconds"] == 10
+
+    # Smart tiered Pre-Install Gate: blocks high-risk bait APK install, allows official safe app
+    ev_inst_ok = (
+        await client.post(
+            "/api/v1/elder/telemetry/window",
+            json={"package_name": "com.google.android.packageinstaller", "visible_text": "是否要安装 微信 取消 安装"},
+            headers=dev_hdr,
+        )
+    ).json()["data"]
+    assert ev_inst_ok["directive"]["action"] == "NOOP"
+
+    ev_inst_blk = (
+        await client.post(
+            "/api/v1/elder/telemetry/window",
+            json={"package_name": "com.google.android.packageinstaller", "visible_text": "是否要安装 手机清理垃圾大师 取消 安装"},
+            headers=dev_hdr,
+        )
+    ).json()["data"]
+    assert ev_inst_blk["detected_event_type"] == "INSTALL_BLOCKED"
+    assert ev_inst_blk["directive"]["action"] == "CANCEL_INSTALL_AND_WARN"
+    assert ev_inst_blk["directive"]["auto_action_seconds"] == 10
 
     # Dynamic brain: NOOP, AD_POPUP, SETTINGS_HIJACK, ILLEGAL_JUMP
     assert (

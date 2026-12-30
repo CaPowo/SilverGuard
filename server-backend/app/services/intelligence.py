@@ -183,7 +183,7 @@ async def build_admin_intelligence_overview(db: AsyncSession) -> dict[str, Any]:
     avg_health = round(sum(d.health_score for d in devices) / total_devices, 1) if total_devices else 100.0
 
     today_events = list((await db.execute(select(SecurityEvent).where(SecurityEvent.created_at >= cutoff))).scalars().all())
-    breakdown = {"AD_POPUP": 0, "SETTINGS_HIJACK": 0, "ILLEGAL_JUMP": 0, "BLOCKED_LAUNCH": 0}
+    breakdown = {"AD_POPUP": 0, "SETTINGS_HIJACK": 0, "ILLEGAL_JUMP": 0, "BLOCKED_LAUNCH": 0, "INSTALL_BLOCKED": 0}
     critical_today = 0
     for ev in today_events:
         if ev.event_type in breakdown:

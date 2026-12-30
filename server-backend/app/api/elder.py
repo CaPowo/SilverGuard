@@ -45,16 +45,19 @@ from app.services.ws_manager import ws_manager
 router = APIRouter(prefix="/api/v1/elder", tags=["Elder Device API (Thin Client)"])
 
 
-async def _get_bound_guardian_names(db: AsyncSession, device_id: Any) -> list[str]:
+async def _get_bound_guardian_profiles(db: AsyncSession, device_id: Any) -> tuple[list[str], str, str]:
     rows = (
         await db.execute(
-            select(User.display_name, User.username)
+            select(User.display_name, User.username, User.avatar_data)
             .join(DeviceBinding, DeviceBinding.user_id == User.id)
             .where(DeviceBinding.device_id == device_id, DeviceBinding.status == "ACTIVE")
             .order_by(DeviceBinding.bound_at.asc())
         )
     ).all()
-    return [((dn or un or "家人").strip()) for dn, un in rows]
+    names = [((dn or un or "家人").strip()) for dn, un, _ in rows]
+    primary_name = names[0] if names else ""
+    primary_avatar = next((av for _, _, av in rows if (av or "").strip()), "")
+    return names, primary_name, primary_avatar
 
 
 @router.post("/register")
@@ -95,13 +98,16 @@ async def register_elder_device(req: DeviceRegisterReq, db: AsyncSession = Depen
     await get_ttl_store().set_device_online(
         str(device.id), device.guard_enabled, int(policy["device_heartbeat_ttl_seconds"])
     )
-    bound_names = await _get_bound_guardian_names(db, device.id)
+    bound_names, primary_name, primary_avatar = await _get_bound_guardian_profiles(db, device.id)
     return ok_response(
         {
             "device": serialize_device(device, online=True),
             "device_token": raw_token,
             "bound_guardian_count": len(bound_names),
             "bound_guardians": bound_names,
+            "primary_guardian_name": primary_name,
+            "primary_guardian_avatar": primary_avatar,
+            "overlay_auto_action_seconds": int(policy.get("overlay_auto_action_seconds", 10)),
         }
     )
 
@@ -168,7 +174,8 @@ async def device_heartbeat(
             db, device.id, {"type": "STATUS_UPDATE", "device": serialize_device(device, online=True)}
         )
 
-    bound_names = await _get_bound_guardian_names(db, device.id)
+    bound_names, primary_name, primary_avatar = await _get_bound_guardian_profiles(db, device.id)
+    policy = get_policy()
     return ok_response(
         {
             "online": True,
@@ -177,6 +184,9 @@ async def device_heartbeat(
             "blocked_packages": blocked_packages,
             "bound_guardian_count": len(bound_names),
             "bound_guardians": bound_names,
+            "primary_guardian_name": primary_name,
+            "primary_guardian_avatar": primary_avatar,
+            "overlay_auto_action_seconds": int(policy.get("overlay_auto_action_seconds", 10)),
         }
     )
 
@@ -189,6 +199,8 @@ async def upload_device_app_scan(
 ) -> dict[str, Any]:
     saved_audits: list[AppAudit] = []
     high_risk_audits: list[AppAudit] = []
+    auto_blocked_packages: list[str] = []
+    auto_block_critical = bool(get_policy().get("auto_block_critical_apps", True))
 
     for app_in in req.apps:
         result = await analyze_app_static_pipeline(
@@ -260,6 +272,17 @@ async def upload_device_app_scan(
                 control_status="NORMAL",
             )
             db.add(audit_obj)
+        # Zero-tolerance post-install protection: automatically lock CRITICAL non-system apps
+        if (
+            auto_block_critical
+            and not app_in.is_system_app
+            and audit_obj.risk_level == "CRITICAL"
+            and audit_obj.control_status != "TRUSTED"
+        ):
+            if audit_obj.control_status != "BLOCKED":
+                audit_obj.control_status = "BLOCKED"
+                auto_blocked_packages.append(audit_obj.package_name)
+
         await db.flush()
         saved_audits.append(audit_obj)
 
@@ -270,6 +293,18 @@ async def upload_device_app_scan(
     health_score = await recalculate_device_health_score(db, device.id)
     saved_audits.sort(key=lambda a: a.risk_score, reverse=True)
     cost_metrics = compute_cost_metrics(saved_audits)
+    all_blocked_packages = list(
+        (
+            await db.execute(
+                select(AppAudit.package_name).where(
+                    AppAudit.device_id == device.id,
+                    AppAudit.control_status == "BLOCKED",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
 
     await ws_manager.notify_device_guardians_and_admins(
         db,
@@ -288,6 +323,8 @@ async def upload_device_app_scan(
         {
             "health_score": health_score,
             "high_risk_count": len(high_risk_audits),
+            "auto_blocked_packages": auto_blocked_packages,
+            "blocked_packages": all_blocked_packages,
             "cost_metrics": cost_metrics,
             "apps": [serialize_audit(a) for a in saved_audits],
         }

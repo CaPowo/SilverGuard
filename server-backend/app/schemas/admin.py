@@ -72,6 +72,9 @@ class DynamicConfigUpdateReq(BaseModel):
     bind_max_attempts_per_min: int | None = Field(default=None, ge=2, le=30)
     llm_enable_stage2: bool | None = None
     llm_fallback_on_all_failed: bool | None = None
+    block_sideload_install: bool | None = None
+    auto_block_critical_apps: bool | None = None
+    overlay_auto_action_seconds: int | None = Field(default=None, ge=3, le=30)
     llm_temperature: float | None = Field(default=None, ge=0.0, le=1.5)
     llm_force_json_object: bool | None = None
     llm_static_system_prompt: str | None = Field(default=None, min_length=10, max_length=4000)

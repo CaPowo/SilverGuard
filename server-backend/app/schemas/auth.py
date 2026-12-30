@@ -12,6 +12,7 @@ class UserOut(BaseModel):
     username: str
     phone: str | None = None
     display_name: str
+    avatar_data: str = ""
     role: str
     community_id: int | None = None
     is_active: bool
@@ -39,3 +40,7 @@ class RefreshReq(BaseModel):
 class PasswordChangeReq(BaseModel):
     old_password: str = Field(..., min_length=1, max_length=128)
     new_password: str = Field(..., min_length=6, max_length=128)
+
+
+class AvatarUpdateReq(BaseModel):
+    avatar_data: str = Field(default="", max_length=320000)

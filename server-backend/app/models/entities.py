@@ -66,6 +66,7 @@ class User(Base):
     phone: Mapped[str | None] = mapped_column(String(32), nullable=True, unique=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     display_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    avatar_data: Mapped[str] = mapped_column(Text, nullable=False, default="")
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="USER")
     community_id: Mapped[int | None] = mapped_column(
         BigIntPK, ForeignKey("communities.id", ondelete="SET NULL"), nullable=True, index=True
@@ -229,7 +230,7 @@ class SecurityEvent(Base):
     __tablename__ = "security_events"
     __table_args__ = (
         CheckConstraint(
-            "event_type IN ('AD_POPUP', 'ILLEGAL_JUMP', 'SETTINGS_HIJACK', 'BLOCKED_LAUNCH')",
+            "event_type IN ('AD_POPUP', 'ILLEGAL_JUMP', 'SETTINGS_HIJACK', 'BLOCKED_LAUNCH', 'INSTALL_BLOCKED')",
             name="ck_sec_event_type",
         ),
         CheckConstraint("risk_level IN ('MEDIUM', 'HIGH', 'CRITICAL')", name="ck_sec_event_risk"),

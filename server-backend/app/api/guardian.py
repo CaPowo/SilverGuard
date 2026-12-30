@@ -115,19 +115,23 @@ async def bind_elder_device(
 
     bound_rows = (
         await db.execute(
-            select(User.display_name, User.username)
+            select(User.display_name, User.username, User.avatar_data)
             .join(DeviceBinding, DeviceBinding.user_id == User.id)
             .where(DeviceBinding.device_id == device.id, DeviceBinding.status == "ACTIVE")
             .order_by(DeviceBinding.bound_at.asc())
         )
     ).all()
-    bound_names = [((dn or un or "家人").strip()) for dn, un in bound_rows]
+    bound_names = [((dn or un or "家人").strip()) for dn, un, _ in bound_rows]
+    primary_name = bound_names[0] if bound_names else ""
+    primary_avatar = next((av for _, _, av in bound_rows if (av or "").strip()), "")
     await ws_manager.send_to_device(
         str(device.id),
         {
             "type": "BINDING_UPDATED",
             "bound_guardian_count": len(bound_names),
             "bound_guardians": bound_names,
+            "primary_guardian_name": primary_name,
+            "primary_guardian_avatar": primary_avatar,
         },
     )
 
@@ -253,19 +257,23 @@ async def unbind_elder_device(
 
     bound_rows = (
         await db.execute(
-            select(User.display_name, User.username)
+            select(User.display_name, User.username, User.avatar_data)
             .join(DeviceBinding, DeviceBinding.user_id == User.id)
             .where(DeviceBinding.device_id == device_id, DeviceBinding.status == "ACTIVE")
             .order_by(DeviceBinding.bound_at.asc())
         )
     ).all()
-    bound_names = [((dn or un or "家人").strip()) for dn, un in bound_rows]
+    bound_names = [((dn or un or "家人").strip()) for dn, un, _ in bound_rows]
+    primary_name = bound_names[0] if bound_names else ""
+    primary_avatar = next((av for _, _, av in bound_rows if (av or "").strip()), "")
     await ws_manager.send_to_device(
         str(device_id),
         {
             "type": "BINDING_UPDATED",
             "bound_guardian_count": len(bound_names),
             "bound_guardians": bound_names,
+            "primary_guardian_name": primary_name,
+            "primary_guardian_avatar": primary_avatar,
         },
     )
     return ok_response({"unbound": True}, message="已解除绑定")
